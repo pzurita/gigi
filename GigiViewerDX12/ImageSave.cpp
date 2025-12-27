@@ -172,9 +172,9 @@ namespace ImageSave
                     }
                     case DXGI_FORMAT_Info::ChannelType::_float:
                     {
+                        const float* src = (float*)pixels;
                         for (int i = 0; i < width * height; ++i)
                         {
-                            const float* src = (float*)pixels;
                             for (int c = 0; c < decodedFormatInfo.channelCount; ++c)
                             {
                                 fprintf(file, "%s\"%f\"", (c > 0 ? "," : ""), *src);
