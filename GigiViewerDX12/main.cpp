@@ -6189,6 +6189,7 @@ void ShowResourceView()
                                 DDS_BC5,
                                 DDS_BC6,
                                 DDS_BC7,
+                                DDS_Uncompressed,
                                 Binary,
                             };
 
@@ -6208,6 +6209,7 @@ void ShowResourceView()
                                 { "dds (BC5)", "dds" },
                                 { "dds (BC6)", "dds" },
                                 { "dds (BC7)", "dds" },
+                                { "dds (Uncompressed)", "dds" },
                                 { "binary", "bin" },
                             };
 
@@ -6230,6 +6232,7 @@ void ShowResourceView()
                                 options.push_back(SaveAsType::HDR);
                                 options.push_back(SaveAsType::DDS_BC6);
                             }
+                            options.push_back(SaveAsType::DDS_Uncompressed);
                             options.push_back(SaveAsType::CSV);
                             options.push_back(SaveAsType::Binary);
 
@@ -6266,6 +6269,7 @@ void ShowResourceView()
                                     saveOptions.zIndex = res.m_arrayIndex;
                                     saveOptions.mipIndex = res.m_mipIndex;
                                     saveOptions.saveAll = s_saveAll;
+                                    saveOptions.saveUncompressed = (saveAsType == SaveAsType::DDS_Uncompressed);
                                     saveOptions.isCubeMap = (res.m_type == RuntimeTypes::ViewableResource::Type::TextureCube);
                                     saveOptions.bc45.isSigned = s_bc45_signed;
                                     saveOptions.bc6.isSigned = s_bc6_signed;
@@ -6282,6 +6286,7 @@ void ShowResourceView()
                                         case SaveAsType::DDS_BC5: success = ImageSave::SaveAsDDS_BC5(outPath, g_pd3dDevice, res.m_resourceReadback, res.m_origResourceDesc, saveOptions); break;
                                         case SaveAsType::DDS_BC6: success = ImageSave::SaveAsDDS_BC6(outPath, g_pd3dDevice, res.m_resourceReadback, res.m_origResourceDesc, saveOptions); break;
                                         case SaveAsType::DDS_BC7: success = ImageSave::SaveAsDDS_BC7(outPath, g_pd3dDevice, res.m_resourceReadback, res.m_origResourceDesc, saveOptions); break;
+                                        case SaveAsType::DDS_Uncompressed: success = ImageSave::SaveAsDDS_Uncompressed(outPath, g_pd3dDevice, res.m_resourceReadback, res.m_origResourceDesc, saveOptions); break;
                                         case SaveAsType::Binary: success = ImageSave::SaveAsBinary(outPath, g_pd3dDevice, res.m_resourceReadback, res.m_origResourceDesc, saveOptions); break;
                                     }
 
@@ -7859,6 +7864,19 @@ public:
         options.mipIndex = mipIndex;
         options.bc7.sRGB = sRGB;
         return ImageSave::SaveAsDDS_BC7(fileName, g_pd3dDevice, vr->m_resourceReadback, vr->m_origResourceDesc, options);
+    }
+
+    bool SaveAsDDS_Uncompressed(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) override final
+    {
+        RuntimeTypes::ViewableResource* vr = PrepareSaveTexture(viewableResourceName, __FUNCTION__);
+        if (!vr)
+            return false;
+
+        ImageSave::Options options;
+        options.saveAll = (arrayIndex < 0);
+        options.zIndex = arrayIndex;
+        options.mipIndex = mipIndex;
+        return ImageSave::SaveAsDDS_Uncompressed(fileName, g_pd3dDevice, vr->m_resourceReadback, vr->m_origResourceDesc, options);
     }
 
     bool SaveAsEXR(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) override final

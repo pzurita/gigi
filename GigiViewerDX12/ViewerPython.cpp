@@ -331,6 +331,22 @@ static PyObject* Python_SaveAsDDS_BC7(PyObject* self, PyObject* args)
     return ret;
 }
 
+static PyObject* Python_SaveAsDDS_Uncompressed(PyObject* self, PyObject* args)
+{
+    const char* viewableResourceName = nullptr;
+    const char* fileName = nullptr;
+    int arrayIndex = -1;
+    int mipIndex = -1;
+    if (!PyArg_ParseTuple(args, "ss|pii:" __FUNCTION__, &fileName, &viewableResourceName, &arrayIndex, &mipIndex))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    bool success = g_interface->SaveAsDDS_Uncompressed(fileName, viewableResourceName, arrayIndex, mipIndex);
+
+    PyObject* ret = PyBool_FromLong(success ? 1 : 0);
+    Py_INCREF(ret);
+    return ret;
+}
+
 static PyObject* Python_SaveAsEXR(PyObject* self, PyObject* args)
 {
     const char* viewableResourceName = nullptr;
@@ -1139,6 +1155,7 @@ void PythonInit(PythonInterface* interface)
         {"SaveAsDDS_BC5", Python_SaveAsDDS_BC5, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
         {"SaveAsDDS_BC6", Python_SaveAsDDS_BC6, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
         {"SaveAsDDS_BC7", Python_SaveAsDDS_BC7, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
+        {"SaveAsDDS_Uncompressed", Python_SaveAsDDS_Uncompressed, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
         {"SaveAsEXR", Python_SaveAsEXR, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
         {"SaveAsHDR", Python_SaveAsHDR, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},
         {"SaveAsCSV", Python_SaveAsCSV, METH_VARARGS, "Saves a texture. Host.SetWantReadback must have been called prior."},

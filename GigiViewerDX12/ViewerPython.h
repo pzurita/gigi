@@ -46,6 +46,7 @@ public:
 	virtual bool SaveAsDDS_BC5(const char* fileName, const char* viewableResourceName, bool signedData, int arrayIndex, int mipIndex) = 0;
 	virtual bool SaveAsDDS_BC6(const char* fileName, const char* viewableResourceName, bool signedData, int arrayIndex, int mipIndex) = 0;
 	virtual bool SaveAsDDS_BC7(const char* fileName, const char* viewableResourceName, bool sRGB, int arrayIndex, int mipIndex) = 0;
+    virtual bool SaveAsDDS_Uncompressed(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) = 0;
 	virtual bool SaveAsEXR(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) = 0;
 	virtual bool SaveAsHDR(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) = 0;
 	virtual bool SaveAsCSV(const char* fileName, const char* viewableResourceName, int arrayIndex, int mipIndex) = 0;

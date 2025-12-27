@@ -12,10 +12,11 @@ namespace ImageSave
 {
 	struct Options
 	{
-		int zIndex = 0;			// Which array index or volume slice is being viewed.
-		int mipIndex = 0;		// Which mip index is being viewed currently
-		bool saveAll = false;	// If true, saves all slices and mips, else just saves the current one chosen.
-		bool isCubeMap = false;	// If true, uses cube map face names instead of numbered array indices.
+		int zIndex = 0;					// Which array index or volume slice is being viewed.
+		int mipIndex = 0;				// Which mip index is being viewed currently
+		bool saveAll = false;			// If true, saves all slices and mips, else just saves the current one chosen.
+		bool saveUncompressed = false;	// If true, saves all the image in the correct uncompressed format.
+		bool isCubeMap = false;			// If true, uses cube map face names instead of numbered array indices.
 
 		struct BC45
 		{
@@ -44,5 +45,6 @@ namespace ImageSave
 	bool SaveAsDDS_BC5(const char* fileName, ID3D12Device2* device, ID3D12Resource* readbackResource, D3D12_RESOURCE_DESC resourceOriginalDesc, const Options& options);
 	bool SaveAsDDS_BC6(const char* fileName, ID3D12Device2* device, ID3D12Resource* readbackResource, D3D12_RESOURCE_DESC resourceOriginalDesc, const Options& options);
 	bool SaveAsDDS_BC7(const char* fileName, ID3D12Device2* device, ID3D12Resource* readbackResource, D3D12_RESOURCE_DESC resourceOriginalDesc, const Options& options);
+    bool SaveAsDDS_Uncompressed(const char* fileName, ID3D12Device2* device, ID3D12Resource* readbackResource, D3D12_RESOURCE_DESC resourceOriginalDesc, const Options& options);
 	bool SaveAsBinary(const char* fileName, ID3D12Device2* device, ID3D12Resource* readbackResource, D3D12_RESOURCE_DESC resourceOriginalDesc, const Options& options);
 };
