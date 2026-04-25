@@ -228,7 +228,8 @@ struct BackendWebGPU : public BackendBase
             case TextureFormat::D32_Float_S8: return "depth32float-stencil8";
             case TextureFormat::D24_Unorm_S8: return "depth24plus-stencil8";
 
-            case TextureFormat::BC1_Unorm: return "bc1-rgb-unorm";
+            case TextureFormat::BC1_Unorm: return "bc1-rgba-unorm";
+            case TextureFormat::BC3_Unorm: return "bc3-rgba-unorm";
 
             case TextureFormat::BC4_Unorm: return "bc4-r-unorm";
             case TextureFormat::BC4_Snorm: return "bc4-r-snorm";
@@ -289,7 +290,7 @@ struct BackendWebGPU : public BackendBase
 
             if (condition.variable1Index != -1 && renderGraph.variables[condition.variable1Index].enumIndex != -1)
             {
-                std::string enumValueScope = renderGraph.enums[renderGraph.variables[condition.variable1Index].enumIndex].name + "::";
+                std::string enumValueScope = "this.constructor.Enum_" + renderGraph.enums[renderGraph.variables[condition.variable1Index].enumIndex].name + std::string(".");
                 if (!StringBeginsWith(value2.c_str(), enumValueScope.c_str()))
                     value2 = enumValueScope + value2;
             }
@@ -347,6 +348,10 @@ struct BackendWebGPU : public BackendBase
             else
                 stream << "~";
         }
+        else if (setVar.op == SetVariableOperator::Pow)
+        {
+            stream << "Math.pow(";
+        }
         else if (setVar.op == SetVariableOperator::PowerOf2GE)
         {
             stream << "Pow2GE(";
@@ -403,6 +408,7 @@ struct BackendWebGPU : public BackendBase
                 case SetVariableOperator::Divide: stream << " / "; break;
                 case SetVariableOperator::Modulo: stream << " % "; break;
 
+                case SetVariableOperator::Pow:
                 case SetVariableOperator::Minimum:
                 case SetVariableOperator::Maximum: stream << ", "; break;
 
@@ -440,7 +446,7 @@ struct BackendWebGPU : public BackendBase
                 stream << setVar.BLiteral;
             }
 
-            if (setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
+            if (setVar.op == SetVariableOperator::Pow || setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
             {
                 stream << ")";
             }
@@ -1876,7 +1882,7 @@ static void ProcessShaderFile(const std::string& nodeName, const Shader& shader,
         ;
 
         options.m_handleShaderToken =
-            [](ProcessShaderOptions_HLSL& options, std::ostringstream& stream, const std::string& token, size_t lineNumber, const RenderGraph& renderGraph, const std::string& declareLineNumber)
+            [](ProcessShaderOptions_HLSL& options, std::ostringstream& stream, const std::string& token, const RenderGraph& renderGraph, const std::string& declareLineNumber)
             {
                 // Only rw texture READS need to be updated. Writes have the same resource name so can go through the default behavior.
                 std::string param;
@@ -2428,10 +2434,21 @@ void RunBackend_WebGPU(GigiBuildFlavor buildFlavor, RenderGraph& renderGraph, GG
             continue;
 
         // load the file into memory
-        std::vector<unsigned char> data;
-        if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+        std::vector<char> data;
+        if (fileCopy.binary)
         {
-            GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
+        }
+        else
+        {
+            std::vector<std::string> embeddedFiles;
+            if (!LoadAndPreprocessTextFile(renderGraph.baseDirectory + fileCopy.fileName, data, renderGraph, embeddedFiles))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
         }
         data.push_back(0);
 
@@ -2463,8 +2480,10 @@ void RunBackend_WebGPU(GigiBuildFlavor buildFlavor, RenderGraph& renderGraph, GG
             continue;
 
         // load the file into memory
-        std::vector<unsigned char> fileContents;
-        if (!LoadFile(internalTemplateFile.absoluteFileName, fileContents))
+        std::vector<char> fileContents;
+        std::vector<std::string> embeddedFiles;
+        //if (!LoadFile(internalTemplateFile.absoluteFileName, fileContents))
+        if (!LoadAndPreprocessTextFile(internalTemplateFile.absoluteFileName, fileContents, renderGraph, embeddedFiles))
         {
             GigiAssert(false, "Could not read file %s", internalTemplateFile.absoluteFileName.c_str());
         }
@@ -2569,10 +2588,21 @@ void RunBackend_WebGPU(GigiBuildFlavor buildFlavor, RenderGraph& renderGraph, GG
             continue;
 
         // load the file into memory
-        std::vector<unsigned char> data;
-        if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+        std::vector<char> data;
+        if (fileCopy.binary)
         {
-            GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
+        }
+        else
+        {
+            std::vector<std::string> embeddedFiles;
+            if (!LoadAndPreprocessTextFile(renderGraph.baseDirectory + fileCopy.fileName, data, renderGraph, embeddedFiles))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
         }
 
         // get the folder to copy to
@@ -2850,6 +2880,7 @@ void PostLoad_WebGPU(RenderGraph& renderGraph)
             // Make sure it's dealing with the same mip
             node.linkProperties.resize(node.connections.size());
             node.linkProperties.rbegin()->UAVMipIndex = node.linkProperties[pinIndex].UAVMipIndex;
+            node.linkProperties.rbegin()->UAVMipIndexVariable = node.linkProperties[pinIndex].UAVMipIndexVariable;
 
             return true;
         };

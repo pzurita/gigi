@@ -62,16 +62,19 @@ void RuntimeTypes::RenderGraphNode_Base::HandleViewableResource(GigiInterpreterP
     res.m_bufferViewCount = bufferViewCount;
 
 	// downsize the resource based on mip index
-	int resourceSize[3] = { _resourceSize[0], _resourceSize[1], _resourceSize[2] };
-	for (int i = 0; i < res.m_mipIndex; ++i)
-	{
-		resourceSize[0] = max(resourceSize[0] / 2, 1);
-		resourceSize[1] = max(resourceSize[1] / 2, 1);
+    int resourceSize[3] = { _resourceSize[0], _resourceSize[1], _resourceSize[2] };
+    {
+        int actualNumMips = min(res.m_numMips, numMips);
+        for (int i = 0; i < min(res.m_mipIndex, actualNumMips - 1); ++i)
+        {
+            resourceSize[0] = max(resourceSize[0] / 2, 1);
+            resourceSize[1] = max(resourceSize[1] / 2, 1);
 
-		// 3d textures also get shrank on z axis.
-		if (type == ViewableResource::Type::Texture3D)
-			resourceSize[2] = max(resourceSize[2] / 2, 1);
-	}
+            // 3d textures also get shrank on z axis.
+            if (type == ViewableResource::Type::Texture3D)
+                resourceSize[2] = max(resourceSize[2] / 2, 1);
+        }
+    }
 
 	// If it doesn't want to be viewed, we don't care about it, nothing to do
 	if (res.m_wantsToBeViewed)
@@ -127,7 +130,7 @@ void RuntimeTypes::RenderGraphNode_Base::HandleViewableResource(GigiInterpreterP
 
 							unsigned int sampleCount = 1;
 							res.m_resource = CreateTexture(interpreter.m_device, size, 1, res.m_format, sampleCount, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, ResourceType::Texture2D, (std::string(displayName) + " Copy").c_str());
-							interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resource, D3D12_RESOURCE_STATE_COPY_DEST));
+							interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resource, D3D12_RESOURCE_STATE_COPY_DEST, "readback"));
 						}
 
 						// Make a readback buffer that can hold the entire source resource
@@ -142,27 +145,27 @@ void RuntimeTypes::RenderGraphNode_Base::HandleViewableResource(GigiInterpreterP
 							interpreter.m_device->GetCopyableFootprints(&resourceDesc, 0, numSubResources, 0, nullptr, nullptr, nullptr, &totalBytes);
 
 							res.m_resourceReadback = CreateBuffer(interpreter.m_device, (unsigned int)totalBytes, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, (std::string(displayName) + " Readback").c_str());
-							interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST));
+							interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST, "readback"));
 						}
 						break;
 					}
 					case RuntimeTypes::ViewableResource::Type::ConstantBuffer:
 					{
 						res.m_resource = CreateBuffer(interpreter.m_device, res.m_size[0], D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, (std::string(displayName) + " Copy").c_str());
-						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resource, D3D12_RESOURCE_STATE_COMMON));
+						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resource, D3D12_RESOURCE_STATE_COMMON, "readback"));
 
 						res.m_resourceReadback = CreateBuffer(interpreter.m_device, res.m_size[0], D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, (std::string(displayName) + " Readback").c_str());
-						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST));
+						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST, "readback"));
 
 						break;
 					}
 					case RuntimeTypes::ViewableResource::Type::Buffer:
 					{
 						res.m_resource = CreateBuffer(interpreter.m_device, res.m_size[0], D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_HEAP_TYPE_DEFAULT, (std::string(displayName) + " Copy").c_str());
-						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resource, D3D12_RESOURCE_STATE_COMMON));
+						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resource, D3D12_RESOURCE_STATE_COMMON, "readback"));
 
 						res.m_resourceReadback = CreateBuffer(interpreter.m_device, res.m_size[0], D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK, (std::string(displayName) + " Readback").c_str());
-						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST));
+						interpreter.m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(res.m_resourceReadback, D3D12_RESOURCE_STATE_COPY_DEST, "readback"));
 
 						break;
 					}
@@ -174,6 +177,7 @@ void RuntimeTypes::RenderGraphNode_Base::HandleViewableResource(GigiInterpreterP
 			}
 
 			// Do copy for viewing
+            if (res.m_resource)
 			{
                 char profilerLabel[1024];
                 sprintf_s(profilerLabel, "Copy For Viewing: %s", displayName);
@@ -251,7 +255,7 @@ void RuntimeTypes::RenderGraphNode_Base::HandleViewableResource(GigiInterpreterP
 			}
 
 			// do copy for readback
-			if (res.m_wantsToBeReadBack)
+			if (res.m_wantsToBeReadBack && res.m_resourceReadback)
 			{
                 char profilerLabel[1024];
                 sprintf_s(profilerLabel, "Copy For Readback: %s", displayName);
@@ -629,7 +633,17 @@ const std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES>& importantResou
 
 				if (dep.pinIndex < linkProperties.size())
 				{
-					desc.m_UAVMipIndex = min(linkProperties[dep.pinIndex].UAVMipIndex, resourceInfo.m_numMips - 1);
+                    if (linkProperties[dep.pinIndex].UAVMipIndexVariable.variableIndex != -1)
+                    {
+                        if (!GetRuntimeVariableAllowCast(linkProperties[dep.pinIndex].UAVMipIndexVariable.variableIndex, desc.m_UAVMipIndex))
+                            return false;
+                    }
+                    else
+                    {
+                        desc.m_UAVMipIndex = linkProperties[dep.pinIndex].UAVMipIndex;
+                    }
+
+                    desc.m_UAVMipIndex = min((int)desc.m_UAVMipIndex, (int)resourceInfo.m_numMips - 1);
 				}
 
 				switch (resourceNode.resourceTexture.dimension)
@@ -702,8 +716,10 @@ const std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES>& importantResou
 						desc.m_format = DXGI_FORMAT_UNKNOWN;
 						if (shaderResourceBuffer.typeStruct.structIndex != -1)
 							desc.m_stride = (UINT)m_renderGraph.structs[shaderResourceBuffer.typeStruct.structIndex].sizeInBytes;
-						else
+						else if (shaderResourceBuffer.type != DataFieldType::Count)
 							desc.m_stride = DataFieldTypeInfo(shaderResourceBuffer.type).typeBytes;
+						else
+							desc.m_stride = 4;
 						desc.m_count = resourceInfo.m_size / desc.m_stride;
 					}
 					else

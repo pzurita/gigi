@@ -13,10 +13,10 @@ Below are the details of what is supported on each platform, based on the unit t
 
 | Platform | Supported Tests | Unsupported Tests | Support Rate |
 |----------|----------------|-------------------|--------------|
-| Viewer | 96/96 | 0/96 | 100.0% |
-| DX12 | 68/96 | 28/96 | 70.8% |
-| WebGPU | 50/96 | 46/96 | 52.1% |
-| UE 5.3 | 20/96 | 76/96 | 20.8% |
+| Viewer | 99/99 | 0/99 | 100.0% |
+| DX12 | 68/99 | 31/99 | 68.7% |
+| WebGPU | 50/99 | 49/99 | 50.5% |
+| UE 5.3 | 20/99 | 79/99 | 20.2% |
 
 ## Detailed Test Support by Platform
 
@@ -47,12 +47,15 @@ Below are the details of what is supported on each platform, based on the unit t
 | `CopyResource\CopyResourceTest_FB` | ✅ | ✅ | ❌ | ✅ |
 | `Data\binaryTexF32` | ✅ | ❌ | ❌ | ❌ |
 | `Data\binaryTexU8` | ✅ | ❌ | ❌ | ❌ |
+| `Data\ply_cube_binary_nonFlattened` | ✅ | ❌ | ❌ | ❌ |
 | `Data\ply_cube_binary_type` | ✅ | ❌ | ❌ | ❌ |
+| `Data\ply_cube_text_nonFlattened` | ✅ | ❌ | ❌ | ❌ |
 | `Data\ply_cube_uv_struct` | ✅ | ❌ | ❌ | ❌ |
 | `HLSLTime\HLSLTime` | ✅ | ❌ | ❌ | ❌ |
 | `MeshShaders\Mesh` | ✅ | ✅ | ❌ | ❌ |
 | `MeshShaders\MeshAmplification` | ✅ | ✅ | ❌ | ❌ |
 | `MeshShaders\MeshAmplificationLines` | ✅ | ✅ | ❌ | ❌ |
+| `MeshShaders\MeshIndirect` | ✅ | ❌ | ❌ | ❌ |
 | `Python\GPUWrite` | ✅ | ❌ | ❌ | ❌ |
 | `Python\profiling` | ✅ | ❌ | ❌ | ❌ |
 | `Raster\IndirectDraw` | ✅ | ❌ | ❌ | ❌ |

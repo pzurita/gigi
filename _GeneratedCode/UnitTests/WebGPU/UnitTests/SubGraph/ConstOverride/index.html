@@ -62,7 +62,7 @@
             let CameraAltitudeAzimuth = [ 0, 0 ];
             let CameraLeftHanded = true;
             let CameraFlySpeed = 0.1;
-            let CameraMouseSensitivity = 0.01;
+            let CameraMouseSensitivity = 0.005;
             let CameraChanged = false;
 
             let CameraPos_Starting = [ 0, 0, -10 ];
@@ -85,7 +85,7 @@
             document.getElementById("CameraAltitudeAzimuth1").addEventListener('change', (event) => { CameraAltitudeAzimuth[1] = event.target.value; });
 
             // Camera mouse sensitivity and fly speed
-            document.getElementById("CameraMouseSensitivity").value = 0.01;
+            document.getElementById("CameraMouseSensitivity").value = 0.005;
             document.getElementById("CameraFlySpeed").value = 0.1;
             document.getElementById("CameraMouseSensitivity").addEventListener('change', (event) => { CameraMouseSensitivity = event.target.value; });
             document.getElementById("CameraFlySpeed").addEventListener('change', (event) => { CameraFlySpeed = event.target.value; });
@@ -113,8 +113,9 @@
                     let dx = MouseStateLastFrame[0] - MouseState[0];
                     let dy = MouseStateLastFrame[1] - MouseState[1];
 
-                    dx *= movementMultiplier;
-                    dy *= movementMultiplier;
+                    // Don't need to muliply by frame time. The mouse will move a smaller distance over higher frame times.
+                    //dx *= movementMultiplier;
+                    //dy *= movementMultiplier;
 
                     if (!CameraLeftHanded)
                     {
@@ -260,6 +261,7 @@
             document.getElementById('inputBox___literal_1').addEventListener('change',(event) => {event.target.value=parseUint(event.target.value); ConstOverride.variable___literal_1=event.target.value;});
             document.getElementById('inputBox___literal_2').addEventListener('change',(event) => {event.target.value=parseUint(event.target.value); ConstOverride.variable___literal_2=event.target.value;});
             document.getElementById('inputBox___literal_3').addEventListener('change',(event) => {event.target.value=parseUint(event.target.value); ConstOverride.variable___literal_3=event.target.value;});
+            document.getElementById('inputBox___loopIndexValue_0').addEventListener('change',(event) => {event.target.value=parseInt(event.target.value); ConstOverride.variable___loopIndexValue_0=event.target.value;});
 
             function ResetVariables()
             {
@@ -267,6 +269,7 @@
                     ConstOverride.variable___literal_1 = ConstOverride.variableDefault___literal_1;
                     ConstOverride.variable___literal_2 = ConstOverride.variableDefault___literal_2;
                     ConstOverride.variable___literal_3 = ConstOverride.variableDefault___literal_3;
+                    ConstOverride.variable___loopIndexValue_0 = ConstOverride.variableDefault___loopIndexValue_0;
             }
 
             function SetUIToVariables()
@@ -275,6 +278,7 @@
                     document.getElementById('inputBox___literal_1').value = ConstOverride.variable___literal_1;
                     document.getElementById('inputBox___literal_2').value = ConstOverride.variable___literal_2;
                     document.getElementById('inputBox___literal_3').value = ConstOverride.variable___literal_3;
+                    document.getElementById('inputBox___loopIndexValue_0').value = ConstOverride.variable___loopIndexValue_0;
             }
 
             // Set variables to their defaults
@@ -372,6 +376,12 @@
                     ConstOverride.variableChanged___literal_3 = false;
                 }
 
+                if (ConstOverride.variableChanged___loopIndexValue_0)
+                {
+                    document.getElementById('inputBox___loopIndexValue_0').value = ConstOverride.variable___loopIndexValue_0;
+                    ConstOverride.variableChanged___loopIndexValue_0 = false;
+                }
+
 
                 // Submit the command encoder
                 device.queue.submit([encoder.finish()]);
@@ -462,6 +472,12 @@
                                 <input type="text" id="inputBox___literal_3" disabled="true">
                             </td>
                         </tr>
+                        <tr>
+                            <td valign="top">__loopIndexValue_0&nbsp;</td>
+                            <td>
+                                <input type="text" id="inputBox___loopIndexValue_0" disabled="true">
+                            </td>
+                        </tr>
                     </table>
                     <br><br>
                     <button type="button" id="ResetVariables">Reset Variables</button>
@@ -511,7 +527,7 @@
                     <span id="FPS"></span>
                     <br />
                     <br />
-                    <b>Created using <a href="https://github.com/electronicarts/gigi/">Gigi v1.01.8</a></b>
+                    <b>Created using <a href="https://github.com/electronicarts/gigi/">Gigi v1.01.10</a></b>
                 </td>
             </tr>
         </table>

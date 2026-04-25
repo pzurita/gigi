@@ -135,12 +135,14 @@ struct BackendUE_5_3 : public BackendBase
             int bufferViewSizeVarIndex = -1;
             bool bufferViewInBytes = false;
             int UAVMipIndex = 0;
+            int UAVMipIndexVarIndex = -1;
             {
                 size_t pinIndex = depIndex;
                 if (pinIndex < node.linkProperties.size())
                 {
                     const LinkProperties& linkProperties = node.linkProperties[pinIndex];
                     UAVMipIndex = linkProperties.UAVMipIndex;
+                    UAVMipIndexVarIndex = linkProperties.UAVMipIndexVariable.variableIndex;
                     bufferViewBegin = linkProperties.bufferViewBegin;
                     bufferViewBeginVarIndex = linkProperties.bufferViewBeginVariable.variableIndex;
                     bufferViewSize = linkProperties.bufferViewSize;
@@ -160,8 +162,13 @@ struct BackendUE_5_3 : public BackendBase
                 {
                     RenderGraphNode_Resource_Texture& depNode = depNodeBase.resourceTexture;
 
-                    if (dep.access == ShaderResourceAccessType::UAV && UAVMipIndex > 0)
-                        shaderParams << "        TODO: make the below use UAV Mip " << UAVMipIndex << "\n";
+                    if (dep.access == ShaderResourceAccessType::UAV && (UAVMipIndex > 0 || UAVMipIndexVarIndex != -1))
+                    {
+                        if (UAVMipIndexVarIndex != -1)
+                            shaderParams << "        TODO: make the below use UAV Mip " << VariableToString(renderGraph.variables[UAVMipIndexVarIndex], renderGraph) << "\n";
+                        else
+                            shaderParams << "        TODO: make the below use UAV Mip " << UAVMipIndex << "\n";
+                    }
 
                     std::string macro = "";
                     std::string typePrefix = "";
@@ -1274,6 +1281,10 @@ struct BackendUE_5_3 : public BackendBase
                     else
                         stringReplacementMap[destinationString] << "~";
                 }
+                else if (setVar.op == SetVariableOperator::Pow)
+                {
+                    stringReplacementMap[destinationString] << "pow(";
+                }
                 else if (setVar.op == SetVariableOperator::PowerOf2GE)
                 {
                     stringReplacementMap[destinationString] << "Pow2GE(";
@@ -1325,6 +1336,7 @@ struct BackendUE_5_3 : public BackendBase
                         case SetVariableOperator::Divide: stringReplacementMap[destinationString] << " / "; break;
                         case SetVariableOperator::Modulo: stringReplacementMap[destinationString] << " % "; break;
 
+                        case SetVariableOperator::Pow:
                         case SetVariableOperator::Minimum:
                         case SetVariableOperator::Maximum: stringReplacementMap[destinationString] << ", "; break;
 
@@ -1352,7 +1364,7 @@ struct BackendUE_5_3 : public BackendBase
                         stringReplacementMap[destinationString] << setVar.BLiteral;
                     }
 
-                    if (setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
+                    if (setVar.op == SetVariableOperator::Pow || setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
                     {
                         stringReplacementMap[destinationString] << ")";
                     }
@@ -1512,7 +1524,7 @@ static void CopyShaderFile(Shader& shader, const std::unordered_map<std::string,
     options.m_writeOriginalLineNumbers = false;
 
     options.m_handleShaderToken =
-        [](ProcessShaderOptions_HLSL& options, std::ostringstream& stream, const std::string& token, size_t lineNumber, const RenderGraph& renderGraph, const std::string& declareLineNumber)
+        [](ProcessShaderOptions_HLSL& options, std::ostringstream& stream, const std::string& token, const RenderGraph& renderGraph, const std::string& declareLineNumber)
         {
             std::string param;
             if (GetTokenParameter(token.c_str(), "_raygeneration", param))
@@ -1781,10 +1793,21 @@ void RunBackend_UE_5_3(GigiBuildFlavor buildFlavor, RenderGraph& renderGraph, GG
     for (const FileCopy& fileCopy : renderGraph.fileCopies)
     {
         // load the file into memory
-        std::vector<unsigned char> data;
-        if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+        std::vector<char> data;
+        if (fileCopy.binary)
         {
-            GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
+        }
+        else
+        {
+            std::vector<std::string> embeddedFiles;
+            if (!LoadAndPreprocessTextFile(renderGraph.baseDirectory + fileCopy.fileName, data, renderGraph, embeddedFiles))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
         }
 
         // get the folder to copy to

@@ -82,6 +82,8 @@ STRUCT_BEGIN(GGUserFile_AMD_FidelityFXSDK_FrameInterpolation, "")
 
     STRUCT_FIELD(std::string, version, "default", "The version used", SCHEMA_FLAG_NO_SERIALIZE)
 
+    STRUCT_FIELD(int, fsrUIRenderMode, 2, "UI Render Mode: 0=Standard, 1=Swapchain, 2=Callback, 3=Hudless", 0)
+
     // FfxApiCreateContextFramegenerationFlags
     STRUCT_FIELD(bool, ENABLE_ASYNC_WORKLOAD_SUPPORT, { true }, "", 0)
     STRUCT_FIELD(bool, ENABLE_MOTION_VECTORS_JITTER_CANCELLATION, { false }, "A bit indicating that the motion vectors have the jittering pattern applied to them.", 0)
@@ -96,10 +98,12 @@ STRUCT_BEGIN(GGUserFile_AMD_FidelityFXSDK_FrameInterpolation, "")
 
     STRUCT_FIELD(std::string, depth, "", "The depth buffer data", SCHEMA_FLAG_NO_UI)
     STRUCT_FIELD(std::string, motionVectors, "", "The motion vector data", SCHEMA_FLAG_NO_UI)
+    STRUCT_FIELD(std::string, uiTexture, "", "The UI texture data", SCHEMA_FLAG_NO_UI)
+    STRUCT_FIELD(std::string, hudlessTexture, "", "The hudless texture (Scene only)", SCHEMA_FLAG_NO_UI)
 
     STRUCT_FIELD(bool, allowAsyncWorkloads, { true }, "Sets the state of async workloads. Set to true to enable generation work on async compute.", 0)
     STRUCT_FIELD(bool, onlyPresentGenerated, { false }, "Set to true to only present generated frames.", 0)
-    STRUCT_FIELD(bool, constrainToRectangle, { false }, "If true, constrains frame generation to the texture being viewed.", 0)
+    STRUCT_FIELD(bool, constrainToRectangle, { true }, "If true, constrains frame generation to the texture being viewed.", 0)
 STRUCT_END()
 
 ENUM_BEGIN(GGUserFile_TLASBuildFlags, "D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE etc")
@@ -109,6 +113,17 @@ ENUM_BEGIN(GGUserFile_TLASBuildFlags, "D3D12_RAYTRACING_ACCELERATION_STRUCTURE_B
 	ENUM_ITEM(PreferFastTrace, "")
 	ENUM_ITEM(PreferFastBuild, "")
 	ENUM_ITEM(MinimizeMemory, "")
+ENUM_END()
+
+ENUM_BEGIN(GGUserFile_LoadBufferAs, "How to load a file into a buffer")
+    ENUM_ITEM(Auto, "")
+    ENUM_ITEM(Binary, "")
+ENUM_END()
+
+ENUM_BEGIN(GGUserFile_SceneDataStream, "Which type of data to load from a scene")
+	ENUM_ITEM(GeometryFlat, "De-indexed and de-instanced geometry as a flattened vertex buffer.")
+	ENUM_ITEM(Lights, "Point and directional lights")
+    ENUM_ITEM(Materials, "material constant values like albedo and roughness.")
 ENUM_END()
 
 ENUM_BEGIN(GGUserFile_BLASCullMode, "controls D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE and D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE")
@@ -132,6 +147,9 @@ STRUCT_END()
 STRUCT_BEGIN(GGUserFile_ImportedBuffer, "The details of an imported buffer")
 	STRUCT_FIELD(std::string, fileName, "", "The file loaded", 0)
 	STRUCT_FIELD(bool, CSVHeaderRow, true, "If reading a CSV, and this is true, it will skip everything up to the first newline, to ignore a header row.", 0)
+    STRUCT_FIELD(GGUserFile_LoadBufferAs, loadBufferAs, GGUserFile_LoadBufferAs::Auto, "How to load data", 0)
+    STRUCT_FIELD(GGUserFile_SceneDataStream, dataStream, GGUserFile_SceneDataStream::GeometryFlat, "What type of data to load", 0)
+    STRUCT_FIELD(std::string, materialShaderFile, "", "The name of the shader file to generate for reading the material from a shader.", 0)
 	STRUCT_FIELD(int, structIndex, -1, "the index of the struct if a structured buffer", 0)
 	STRUCT_FIELD(DataFieldType, type, DataFieldType::Count, "The data field type, if not a structured buffer", 0)
 	STRUCT_FIELD(int, count, 1, "how many items are stored", 0)
@@ -144,6 +162,7 @@ STRUCT_BEGIN(GGUserFile_ImportedBuffer, "The details of an imported buffer")
 
     STRUCT_STATIC_ARRAY(float, GeometryTransform, 16, { 1.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 1.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 1.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 0.0f COMMA 1.0f }, "A 4x4 matrix to transform pos, normal, tangent.", SCHEMA_FLAG_UI_ARRAY_HIDE_INDEX)
 
+    STRUCT_FIELD(LoadPLYSettings, PLYSettings, {}, "ply specific settings", 0)
 	STRUCT_FIELD(CooperativeVectorData, cvData, {}, "Data needed for cooperative vectors support for imported buffer resources", 0)
 STRUCT_END()
 
@@ -171,7 +190,7 @@ STRUCT_BEGIN(GGUserFile_Camera, "")
 	STRUCT_FIELD(float, farPlane, 1000.0f, "The distance to the far plane. Set to zero for infinite Z.", 0)
 	STRUCT_FIELD(float, FOV, 45.0f, "Vertical field of view, in degrees", 0)
 	STRUCT_FIELD(float, flySpeed, 0.1f, "How fast the WASD keys move in the world", 0)
-	STRUCT_FIELD(float, mouseSensitivity, 0.01f, "How fast the mouse rotates the camera", 0)
+	STRUCT_FIELD(float, mouseSensitivity, 0.005f, "How fast the mouse rotates the camera", 0)
 
 	STRUCT_FIELD(GGUserFile_CameraJitterType, jitterType, GGUserFile_CameraJitterType::Halton23, "The sequence of the jittered projection matrix", 0)
 	STRUCT_FIELD(int, jitterLength, 16, "The length of the sequence used to jitter the jittered projection matrix. 0 means infinite.", 0)
@@ -245,6 +264,7 @@ STRUCT_BEGIN(GGUserFileV2Snapshot, "The snapshot of a GGUserFileV2")
 	STRUCT_FIELD(int, resourceViewType, 0, "The type of resource being viewed", 0)
 	STRUCT_FIELD(int, resourceViewNodeIndex, -1, "The index of the node bieng viewed", 0)
 	STRUCT_FIELD(int, resourceViewResourceIndex, -1, "The index of that resource within that node being used", 0)
+    STRUCT_FIELD(std::string, resourceViewResourceName, "", "", 0)
 
 	STRUCT_FIELD(bool, loadVars, true, "Whether variables will be loaded from this snapshot", 0)
 	STRUCT_FIELD(bool, loadCamera, true, "Whether the camera will be loaded from this snapshot", 0)
@@ -283,7 +303,8 @@ STRUCT_BEGIN(GGViewerConfig, "The config file for the viewer settings file Viewe
     STRUCT_FIELD(std::string, keyCameraDown, "Q", "Camera down key", 0)
     STRUCT_FIELD(std::string, keyCameraFast, "Shift", "Camera fast key", 0)
     STRUCT_FIELD(std::string, keyCameraSlow, "Control", "Camera slow key", 0)
-    STRUCT_FIELD(bool, betterShaderError, false, "Double click shader errors with an attached debugger.", 0)
+    STRUCT_FIELD(bool, betterShaderError, true, "Double click shader errors with an attached debugger.", 0)
+    STRUCT_FIELD(std::string, windowPersist, "", "", SCHEMA_FLAG_NO_UI)
 STRUCT_END()
 
 #define GGUserFileLatest GGUserFileV2

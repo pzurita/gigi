@@ -39,6 +39,9 @@ public:
 // @return see ImGui::InputText()
 bool ImGui_File(const char* label, std::string& inOutName, const char* filterList);
 
+// A helper to deal with imgui using char* for string.
+bool ImGui_String(const char* label, std::string& value);
+
 // like ImGui::Checkbox(); but right aligned like other properties
 bool ImGui_Checkbox(const char* label, bool *value);
 
@@ -58,7 +61,7 @@ int ImGui_PathFileMenuItem(const char* fileNameWithPath, int index);
 // @return -1:delete, 0:nothing, 1:activate
 int ImGui_FilePathMenuItem(const char* fileNameWithPath, int index);
 
-bool ImGuiIconButton(const char* label, const char* icon, bool enabled = true, bool bSmall = false);
+bool ImGuiIconButton(const char* label, const char* icon);
 
 // @param icon can be 0 e.g. "\xef\x80\x84" for Heart
 // @param p_checked not 0 for checkbox
@@ -67,3 +70,42 @@ bool ImGuiMenuItem(const char* label, const char* icon, const char* shortcut, bo
 inline bool ImGuiMenuItem(const char* label) { return ImGuiMenuItem(label, 0, 0, 0, true); }
 
 bool ImGuiBeginMenu(const char* label, bool enabled = true);
+
+void ImGuiRightAlign(const char* text);
+
+// todo: use table? copy to clipboard
+void ImGuiKeyValueString(const char* key, const char* value);
+
+//
+// Searchable combo box: a combo/dropdown that shows a text filter at the top
+// of the popup so users can type-search large lists.
+//
+//Usage pattern:
+//  if (BeginSearchableCombo("Format", currentLabel))
+//  {
+//      for (auto& item : items)
+//      {
+//          if (!SearchableComboFilter(item.name))
+//              continue;
+//          if (ImGui::Selectable(item.name, item == selected))
+//              selected = item;
+//      }
+//      EndSearchableCombo();
+//  }
+//
+
+struct SearchableComboState
+{
+    char filter[256] = {};
+    bool justOpened = true;
+};
+
+// Replaces ImGui::BeginCombo(). Opens the combo popup with a search input at the top.
+// Returns true if the popup is open (caller should then emit selectables and call EndSearchableCombo).
+bool BeginSearchableCombo(const char* label, const char* preview_value, int flags = 0);
+
+// Returns true if the given item text passes the current search filter (case-insensitive substring match).
+bool SearchableComboFilter(const char* itemText);
+
+// Replaces ImGui::EndCombo().
+void EndSearchableCombo();

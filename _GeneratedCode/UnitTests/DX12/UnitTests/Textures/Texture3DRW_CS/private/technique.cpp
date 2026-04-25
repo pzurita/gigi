@@ -722,6 +722,7 @@ namespace Texture3DRW_CS
             m_output.texture_NodeTexture = nullptr;
         }
 
+        // Loaded from: imageb%i.png
         if(m_internal.texture__loadedTexture_0)
         {
             s_delayedRelease.Add(m_internal.texture__loadedTexture_0);
@@ -957,6 +958,7 @@ namespace Texture3DRW_CS
         }
 
         // _loadedTexture_0
+        // Loaded from: imageb%i.png
         {
             if (!m_internal.texture__loadedTexture_0)
             {
@@ -976,7 +978,7 @@ namespace Texture3DRW_CS
                 {
                     textureIndex++;
                     char indexedFileName[1024];
-                    sprintf_s(indexedFileName, "%lsassets/ImageB%i.png", s_techniqueLocation.c_str(), textureIndex);
+                    sprintf_s(indexedFileName, "%lsassets/imageb%i.png", s_techniqueLocation.c_str(), textureIndex);
                     DX12Utils::TextureCache::Texture loadedTextureSlice = DX12Utils::TextureCache::GetAs(indexedFileName, false, desiredType, formatInfo.sRGB, formatInfo.channelCount);
 
                     if(!loadedTextureSlice.Valid())
@@ -1003,7 +1005,7 @@ namespace Texture3DRW_CS
                 m_internal.texture__loadedTexture_0_size[2] = size[2];
                 m_internal.texture__loadedTexture_0_numMips = desiredNumMips;
                 m_internal.texture__loadedTexture_0_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, DXGI_FORMAT_R8G8B8A8_UNORM, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::Texture3D, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
+                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, m_internal.texture__loadedTexture_0_format, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::Texture3D, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
 
 
                 std::vector<unsigned char> pixels;

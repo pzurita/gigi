@@ -62,7 +62,7 @@
             let CameraAltitudeAzimuth = [ 0, 0 ];
             let CameraLeftHanded = true;
             let CameraFlySpeed = 0.1;
-            let CameraMouseSensitivity = 0.01;
+            let CameraMouseSensitivity = 0.005;
             let CameraChanged = false;
 
             let CameraPos_Starting = [ 0, 0, -10 ];
@@ -85,7 +85,7 @@
             document.getElementById("CameraAltitudeAzimuth1").addEventListener('change', (event) => { CameraAltitudeAzimuth[1] = event.target.value; });
 
             // Camera mouse sensitivity and fly speed
-            document.getElementById("CameraMouseSensitivity").value = 0.01;
+            document.getElementById("CameraMouseSensitivity").value = 0.005;
             document.getElementById("CameraFlySpeed").value = 0.1;
             document.getElementById("CameraMouseSensitivity").addEventListener('change', (event) => { CameraMouseSensitivity = event.target.value; });
             document.getElementById("CameraFlySpeed").addEventListener('change', (event) => { CameraFlySpeed = event.target.value; });
@@ -113,8 +113,9 @@
                     let dx = MouseStateLastFrame[0] - MouseState[0];
                     let dy = MouseStateLastFrame[1] - MouseState[1];
 
-                    dx *= movementMultiplier;
-                    dy *= movementMultiplier;
+                    // Don't need to muliply by frame time. The mouse will move a smaller distance over higher frame times.
+                    //dx *= movementMultiplier;
+                    //dy *= movementMultiplier;
 
                     if (!CameraLeftHanded)
                     {
@@ -272,8 +273,29 @@
                 }
             );
 
+            // Hook up the on change events for UI
+            document.getElementById('inputBox___loopIndexValue_0').addEventListener('change',(event) => {event.target.value=parseInt(event.target.value); SubGraphTest.variable___loopIndexValue_0=event.target.value;});
+
+            function ResetVariables()
+            {
+                    SubGraphTest.variable___loopIndexValue_0 = SubGraphTest.variableDefault___loopIndexValue_0;
+            }
+
+            function SetUIToVariables()
+            {
+                    document.getElementById('inputBox___loopIndexValue_0').value = SubGraphTest.variable___loopIndexValue_0;
+            }
+
+            // Set variables to their defaults
+            ResetVariables();
+
+            document.getElementById('ResetVariables').addEventListener('click',(event) => { ResetVariables(); SetUIToVariables(); });
+
             // Initialize the technique from unit test logic
             await test_SubGraph_SubGraphTest.Init(device, SubGraphTest);
+
+            // Make sure the UI shows the correct variable values
+            SetUIToVariables();
 
             // Frame rendering function
             let startTimeMs;
@@ -341,6 +363,14 @@
                     }
                 }
 
+                // If the technique changed the variables, update the UI
+                if (SubGraphTest.variableChanged___loopIndexValue_0)
+                {
+                    document.getElementById('inputBox___loopIndexValue_0').value = SubGraphTest.variable___loopIndexValue_0;
+                    SubGraphTest.variableChanged___loopIndexValue_0 = false;
+                }
+
+
                 // Submit the command encoder
                 device.queue.submit([encoder.finish()]);
 
@@ -403,6 +433,19 @@
                 <td>&nbsp;</td>
                 <td valign="top">
                     <b>SubGraphTest</b><br/>
+                    <button type="button" class="collapsible">Internal Variables</button>
+                    <table cellspacing="0" cellpadding="0" class="collapsiblecontent" style="display:none">
+                        <tr>
+                            <td valign="top">__loopIndexValue_0&nbsp;</td>
+                            <td>
+                                <input type="text" id="inputBox___loopIndexValue_0" disabled="true">
+                            </td>
+                        </tr>
+                    </table>
+                    <br><br>
+                    <button type="button" id="ResetVariables">Reset Variables</button>
+                    <br/>
+                    <br/>
                     <button type="button" class="collapsible">Imported Resources</button>
                     <table cellspacing="0" cellpadding="0" class="collapsiblecontent" style="display:block">
                         <tr><td>Texture URL: Test&nbsp;</td><td><input type="text" id="importedResourceURL_Test"></td></tr>
@@ -452,7 +495,7 @@
                     <span id="FPS"></span>
                     <br />
                     <br />
-                    <b>Created using <a href="https://github.com/electronicarts/gigi/">Gigi v1.01.8</a></b>
+                    <b>Created using <a href="https://github.com/electronicarts/gigi/">Gigi v1.01.10</a></b>
                 </td>
             </tr>
         </table>

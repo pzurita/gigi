@@ -508,6 +508,19 @@ static PyObject* Python_PixCaptureNextFrames(PyObject* self, PyObject* args)
     return Py_None;
 }
 
+static PyObject* Python_SetImportedBufferMaterialShaderFile(PyObject* self, PyObject* args)
+{
+    const char* bufferName = nullptr;
+    const char* fileName = nullptr;
+    if (!PyArg_ParseTuple(args, "ss:Python_SetImportedBufferMaterialShaderFile", &bufferName, &fileName))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetImportedBufferMaterialShaderFile(bufferName, fileName);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
 static PyObject* Python_SetImportedBufferFile(PyObject* self, PyObject* args)
 {
     const char* bufferName = nullptr;
@@ -558,6 +571,23 @@ static PyObject* Python_SetImportedBufferCount(PyObject* self, PyObject* args)
 
     Py_INCREF(Py_None);
     return Py_None;
+}
+
+static PyObject* Python_GetImportedBufferBounds(PyObject* self, PyObject* args)
+{
+    const char* bufferName = nullptr;
+    if (!PyArg_ParseTuple(args, "s:Python_GetImportedBufferBounds", &bufferName))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    float minx = 0.0f;
+    float miny = 0.0f;
+    float minz = 0.0f;
+    float maxx = 0.0f;
+    float maxy = 0.0f;
+    float maxz = 0.0f;
+    g_interface->GetImportedBufferBounds(bufferName, minx, miny, minz, maxx, maxy, maxz);
+
+    return Py_BuildValue("ffffff", minx, miny, minz, maxx, maxy, maxz);
 }
 
 static PyObject* Python_SetImportedBufferCSVHeaderRow(PyObject* self, PyObject* args)
@@ -646,6 +676,19 @@ static PyObject* Python_SetImportedTextureSize(PyObject* self, PyObject* args)
         return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
 
     g_interface->SetImportedTextureSize(textureName, x, y, z);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_SetImportedBufferDataStream(PyObject* self, PyObject* args)
+{
+    const char* bufferName = nullptr;
+    int index = 0;
+    if (!PyArg_ParseTuple(args, "si:Python_SetImportedBufferDataStream", &bufferName, &index))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetImportedBufferDataStream(bufferName, index);
 
     Py_INCREF(Py_None);
     return Py_None;
@@ -748,6 +791,42 @@ static PyObject* Python_SetCameraFlySpeed(PyObject* self, PyObject* args)
         return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
 
     g_interface->SetCameraFlySpeed(speed);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_SetProjMtxTextureName(PyObject* self, PyObject* args)
+{
+    const char* name = nullptr;
+    if (!PyArg_ParseTuple(args, "s:Python_SetProjMtxTextureName", &name))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetProjMtxTextureName(name);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_SetCameraReverseZInfiniteDepth(PyObject* self, PyObject* args)
+{
+    int reverse = 0;
+    if (!PyArg_ParseTuple(args, "p:Python_SetCameraReverseZInfiniteDepth", &reverse))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetCameraReverseZInfiniteDepth(reverse != 0);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_SetCameraJitterLength(PyObject* self, PyObject* args)
+{
+    int jitterLength = 0;
+    if (!PyArg_ParseTuple(args, "i:Python_SetCameraJitterLength", &jitterLength))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetCameraJitterLength(jitterLength);
 
     Py_INCREF(Py_None);
     return Py_None;
@@ -972,6 +1051,40 @@ static PyObject* Python_GetAppCommandLine(PyObject* self, PyObject* args)
     return Py_BuildValue("s", g_interface->GetAppCommandLine().c_str());
 }
 
+static PyObject* Python_SetWindowSize(PyObject* self, PyObject* args)
+{
+    int width = 0;
+    int height = 0;
+    if (!PyArg_ParseTuple(args, "ii:Python_SetWindowSize", &width, &height))
+        return PyErr_Format(PyExc_TypeError, "type error in " __FUNCTION__ "()");
+
+    g_interface->SetWindowSize(width, height);
+
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_MinimizeWindow(PyObject* self, PyObject* args)
+{
+    g_interface->MinimizeWindow();
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_MaximizeWindow(PyObject* self, PyObject* args)
+{
+    g_interface->MaximizeWindow();
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
+static PyObject* Python_RestoreWindow(PyObject* self, PyObject* args)
+{
+    g_interface->RestoreWindow();
+    Py_INCREF(Py_None);
+    return Py_None;
+}
+
 #define MAKE_GETTER_SETTER_BOOL(NAME) \
     static PyObject* Python_##NAME(PyObject* self, PyObject* args) \
     { \
@@ -1029,6 +1142,8 @@ MAKE_GETTER_SETTER_BOOL(AMDFrameGen_DRAW_DEBUG_PACING_LINES);
 MAKE_GETTER_SETTER_BOOL(AMDFrameGen_allowAsyncWorkloads);
 MAKE_GETTER_SETTER_BOOL(AMDFrameGen_onlyPresentGenerated);
 MAKE_GETTER_SETTER_BOOL(AMDFrameGen_constrainToRectangle);
+MAKE_GETTER_SETTER_STRING(AMDFrameGen_uiTexture);
+MAKE_GETTER_SETTER_STRING(AMDFrameGen_hudlessTexture);
 
 #undef MAKE_GETTER_SETTER_BOOL
 #undef MAKE_GETTER_SETTER_UNSIGNED_INT
@@ -1153,9 +1268,11 @@ void PythonInit(PythonInterface* interface)
         {"Pause", Python_Pause, METH_VARARGS, "Can pause or unpause viewer execution. Does not affect RunTechnique(), but useful for pausing then exiting the script to return user control at a specific frame to investigate."},
         {"PixCaptureNextFrames", Python_PixCaptureNextFrames, METH_VARARGS, "Do a pix capture for the next N frames rendered."},
         {"SetImportedBufferFile", Python_SetImportedBufferFile, METH_VARARGS, "Set the file name of an imported buffer"},
+        {"SetImportedBufferMaterialShaderFile", Python_SetImportedBufferMaterialShaderFile, METH_VARARGS, "Set the file name of an imported buffer material shader file"},
         {"SetImportedBufferStruct", Python_SetImportedBufferStruct, METH_VARARGS, "Set the struct type of an imported buffer"},
         {"SetImportedBufferType", Python_SetImportedBufferType, METH_VARARGS, "Set the type of an imported buffer"},
         {"SetImportedBufferCount", Python_SetImportedBufferCount, METH_VARARGS, "Set the count of an imported buffer"},
+        {"GetImportedBufferBounds", Python_GetImportedBufferBounds, METH_VARARGS, "Get [minx, miny, minz, maxx, maxy, maxz] of an imported buffer that has a position semantic."},
         {"SetImportedBufferCSVHeaderRow", Python_SetImportedBufferCSVHeaderRow, METH_VARARGS, "Set whether or not teh csv file has a header row"},
         {"SetImportedTextureFile", Python_SetImportedTextureFile, METH_VARARGS, "Set the file name of an imported texture"},
         {"SetImportedTextureSourceIsSRGB", Python_SetImportedTextureSourceIsSRGB, METH_VARARGS, "Set whether or not the file on disk is sRGB."},
@@ -1164,6 +1281,7 @@ void PythonInit(PythonInterface* interface)
         {"SetImportedTextureColor", Python_SetImportedTextureColor, METH_VARARGS, "Set the color of an imported texture"},
         {"SetImportedTextureSize", Python_SetImportedTextureSize, METH_VARARGS, "Set the x,y,z dimensions an imported texture"},
         {"SetImportedTextureBinarySize", Python_SetImportedTextureBinarySize, METH_VARARGS, "Sets the x,y,z dimensions of a binary imported texture."},
+        {"SetImportedBufferDataStream", Python_SetImportedBufferDataStream, METH_VARARGS, "Set the data stream of an imported buffer"},
         {"SetImportedTextureBinaryFormat", Python_SetImportedTextureBinaryFormat, METH_VARARGS, "Sets the format of the binary file."},
         {"SetFrameDeltaTime", Python_SetFrameDeltaTime, METH_VARARGS, "Set the frame delta time, in seconds. Useful for recording videos by setting a fixed frame rate. Clear by setting to 0."},
         {"SetCameraPos", Python_SetCameraPos, METH_VARARGS, "Set the camera position"},
@@ -1171,6 +1289,9 @@ void PythonInit(PythonInterface* interface)
         {"SetCameraAltitudeAzimuth", Python_SetCameraAltitudeAzimuth, METH_VARARGS, "Set the camera altitude azimuth"},
         {"SetCameraNearFarZ", Python_SetCameraNearFarZ, METH_VARARGS, "Set the near and far plane"},
         {"SetCameraFlySpeed", Python_SetCameraFlySpeed, METH_VARARGS, "Set the fly speed of the camera"},
+        {"SetProjMtxTextureName", Python_SetProjMtxTextureName, METH_VARARGS, "Set the texture name used to compute projection matrix resolution"},
+        {"SetCameraReverseZInfiniteDepth", Python_SetCameraReverseZInfiniteDepth, METH_VARARGS, "Enable/disable reverseZInfiniteDepth camera option"},
+        {"SetCameraJitterLength", Python_SetCameraJitterLength, METH_VARARGS, "Set jitter sequence length for camera jitter"},        
         {"GetCameraPos", Python_GetCameraPos, METH_VARARGS, "Get camera position"},
         {"GetCameraAltitudeAzimuth", Python_GetCameraAltitudeAzimuth, METH_VARARGS, "Get the camera altitude azimuth"},
         {"WriteGPUResource", Python_WriteGPUResource, METH_VARARGS, "Writes a gpu resource during the next RunTechnique"},
@@ -1189,6 +1310,10 @@ void PythonInit(PythonInterface* interface)
         {"GetShaderAssertDisplayName", Python_GetShaderAssertDisplayName, METH_VARARGS, "Returns the display name of the specified shader assert."},
         {"GetShaderAssertMsg", Python_GetShaderAssertMsg, METH_VARARGS, "Returns the message of the specified assert."},
         {"GetAppCommandLine", Python_GetAppCommandLine, METH_VARARGS, "Returns the command line arguments without the executable name."},
+        {"SetWindowSize", Python_SetWindowSize, METH_VARARGS, "Sets the window size of the viewer."},
+        {"MinimizeWindow", Python_MinimizeWindow, METH_VARARGS, "Minimizes the viewer window."},
+        {"MaximizeWindow", Python_MaximizeWindow, METH_VARARGS, "Maximizes the viewer window."},
+        {"RestoreWindow", Python_RestoreWindow, METH_VARARGS, "Restores the viewer window."},
         {"AMDFrameGen_Enabled", Python_AMDFrameGen_Enabled, METH_VARARGS, ""},
         {"AMDFrameGen_SleepMS", Python_AMDFrameGen_SleepMS, METH_VARARGS, ""},
         {"AMDFrameGen_Depth", Python_AMDFrameGen_Depth, METH_VARARGS, ""},
@@ -1204,6 +1329,8 @@ void PythonInit(PythonInterface* interface)
         {"AMDFrameGen_allowAsyncWorkloads", Python_AMDFrameGen_allowAsyncWorkloads, METH_VARARGS, ""},
         {"AMDFrameGen_onlyPresentGenerated", Python_AMDFrameGen_onlyPresentGenerated, METH_VARARGS, ""},
         {"AMDFrameGen_constrainToRectangle", Python_AMDFrameGen_constrainToRectangle, METH_VARARGS, ""},
+        {"AMDFrameGen_uiTexture", Python_AMDFrameGen_uiTexture, METH_VARARGS, ""},
+        {"AMDFrameGen_hudlessTexture", Python_AMDFrameGen_hudlessTexture, METH_VARARGS, ""},
 
         // Enum FromString and ToString functions
         #include "external/df_serialize/_common.h"

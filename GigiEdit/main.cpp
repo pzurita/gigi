@@ -79,6 +79,7 @@ RenderGraph g_renderGraph;
 std::string g_renderGraphFileName = "";
 bool g_renderGraphDirty = false;
 bool g_renderGraphFirstFrame = false;
+int g_renderGraphLoadFocusCountdown = 0;
 std::string g_currentWindowTitle;
 GigiBuildFlavor g_gigiBuildFlavor = GigiBuildFlavor::DX12_Module;
 
@@ -642,6 +643,22 @@ struct Example :
         ed::DestroyEditor(m_Context);
     }
 
+    bool ForceAskForConfirmation(const char* msg, ...)
+    {
+        char buffer[4096];
+        va_list args;
+        va_start(args, msg);
+        vsprintf_s(buffer, msg, args);
+        va_end(args);
+
+        return MessageBoxA(nullptr, buffer, "Gigi", MB_OKCANCEL) == IDOK;
+    }
+
+    bool CanClose() override
+    {
+        return !g_renderGraphDirty || ForceAskForConfirmation("You have unsaved changes, are you sure you want to exit?");
+    }
+
     void UpdateWindowTitle()
     {
         std::string newWindowTitle;
@@ -724,6 +741,11 @@ struct Example :
         }
         else
         {
+            // Show the build log window
+            g_showWindows.BuildLog = true;
+            ImGui::SetWindowCollapsed("Build Log", false);
+            ImGui::SetWindowFocus("Build Log");
+
             //m_BuildOutputBuffer.clear();
             Backend backend;
             GigiBuildFlavorBackend(g_gigiBuildFlavor, backend);
@@ -745,7 +767,7 @@ struct Example :
 
     void CreateGraph()
     {
-		if (!g_renderGraphDirty || AskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
+		if (!g_renderGraphDirty || ForceAskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
 		{
 			g_renderGraph = RenderGraph();
 			g_renderGraphDirty = false;
@@ -759,7 +781,7 @@ struct Example :
 
     void OpenGraph()
     {
-		if (!g_renderGraphDirty || AskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
+		if (!g_renderGraphDirty || ForceAskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
 		{
 			// e.g. "C:\\gitlab\\gigi"
 			std::filesystem::path defaultPath = std::filesystem::current_path();
@@ -868,8 +890,7 @@ struct Example :
 
                 if (ImGuiMenuItem("Exit", "\xef\x80\x91", "Alt+F4"))
                 {
-                    if (!g_renderGraphDirty || AskForConfirmation("You have unsaved changes, are you sure you want to exit?"))
-                        this->Close();
+                    this->Close();
                 }
 
                 ImGui::EndMenu();
@@ -877,14 +898,6 @@ struct Example :
 
             if (ImGui::BeginMenu("View"))
             {
-                if(ImGuiMenuItem("Reset Layout"))
-                {
-                    g_resetLayout = true;
-                    g_showWindows = ShowWindowsState();
-                }
-
-                ImGui::Separator();
-
                 ImGuiMenuItem("Graph Properties", 0, "", &g_showWindows.GraphProperties);
                 ImGuiMenuItem("Nodes", 0, "", &g_showWindows.Nodes);
                 ImGuiMenuItem("Build Log", 0, "", &g_showWindows.BuildLog);
@@ -895,6 +908,14 @@ struct Example :
                 ImGuiMenuItem("Enums", 0, "", &g_showWindows.Enums.show);
                 ImGuiMenuItem("SetVariables", 0, "", &g_showWindows.SetVariables.show);
                 ImGuiMenuItem("RTHitGroups", 0, "", &g_showWindows.RTHitGroups.show);
+
+                ImGui::Separator();
+
+                if(ImGuiMenuItem("Reset Layout", "\xef\x80\x9e", ""))  // Icon: Arrow circle 
+                {
+                    g_resetLayout = true;
+                    g_showWindows = ShowWindowsState();
+                }
 
                 ImGui::EndMenu();
             }
@@ -1199,7 +1220,7 @@ struct Example :
         }
     }
 
-    void EnsureVariableExists(const std::string& name, VariableVisibility visibility, DataFieldType type, std::string dflt)
+    void EnsureSystemVariableExists(const std::string& name, VariableVisibility visibility, DataFieldType type, std::string dflt)
     {
         g_renderGraphDirty = true;
 
@@ -1207,21 +1228,15 @@ struct Example :
         while (index < g_renderGraph.variables.size() && g_renderGraph.variables[index].name != name)
             index++;
 
-        if (index < g_renderGraph.variables.size())
-        {
-            Variable& variable = g_renderGraph.variables[index];
-            variable.visibility = visibility;
-            variable.type = type;
-            variable.dflt = dflt;
-            return;
-        }
+        if (index == g_renderGraph.variables.size())
+            g_renderGraph.variables.resize(index + 1);
 
-        Variable variable;
+        Variable& variable = g_renderGraph.variables[index];
         variable.name = name;
         variable.visibility = visibility;
         variable.type = type;
         variable.dflt = dflt;
-        g_renderGraph.variables.push_back(variable);
+        variable.transient = true;
     }
 
 	int32_t LevenshteinDistance(const std::string& str1, const std::string& str2)
@@ -1447,9 +1462,6 @@ struct Example :
 
         if (ImGui::Button("Copy"))
         {
-            Example::s_thisExample->m_BuildOutputBuffer.emplace_back(MessageType::Warn, "what's up?");
-            Example::s_thisExample->m_BuildOutputBuffer.emplace_back(MessageType::Warn, "bro.");
-
             constexpr const char* msgType[3] = { "[Info] ", "[Warning] ", "[Error] " };
 
             std::ostringstream fullText;
@@ -1685,8 +1697,10 @@ struct Example :
             dest.name = name;
     }
 
+    using THeaderFn = void(*)(void);
+
     template <typename T, typename LAMBDA>
-    void ShowDataWindow(const char* dataName, std::vector<T>& dataList, DataWindowState& windowState, TypePathEntry path, T& newItem, const LAMBDA& NameLambda)
+    void ShowDataWindow(const char* dataName, std::vector<T>& dataList, DataWindowState& windowState, TypePathEntry path, T& newItem, const LAMBDA& NameLambda, const THeaderFn& HeaderFn = []() {})
     {
         bool& showWindow = windowState.show;
 
@@ -1712,6 +1726,8 @@ struct Example :
         ImGui::TableNextColumn();
 
         ImGui::Text(dataName);
+
+        HeaderFn();
 
         // New button
         bool wantsNew = false;
@@ -1796,10 +1812,6 @@ struct Example :
                 dataName = "<empty>";
             }
 
-            char indexStr[64];
-            sprintf_s(indexStr, "[%i] ", (int)index);
-            dataName = indexStr + dataName;
-
             if (!windowState.searchQuery.empty() && StringFindForceLowercase(dataName, windowState.searchQuery) == std::string::npos)
             {
                 continue;
@@ -1833,7 +1845,7 @@ struct Example :
             {
                 auto& data = filteredData.at(index);
 
-                ImGui::PushID(data.name.c_str());
+                ImGui::PushID((int)index); // Protect against names not being unique strings
 
                 DrawMatchingStringBackground(windowState.searchQuery, data.name);
 
@@ -1938,9 +1950,53 @@ struct Example :
         // Make sure we have space for 1 more variable, since you can add a variable from UI within the variable window, which could otherwise invalidate the variable object being viewed, due to reallocation!
         g_renderGraph.variables.reserve(g_renderGraph.variables.size() + 1);
 
+        // A button for adding the system variables
+        auto AddSystemVarsButton = []()
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Add System Vars"))
+                {
+                    Example::s_thisExample->EnsureSystemVariableExists("MouseState", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("MouseStateLastFrame", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("iResolution", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("iTime", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("iTimeDelta", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("iFrameRate", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("iFrame", VariableVisibility::Host, DataFieldType::Int, "0");
+                    Example::s_thisExample->EnsureSystemVariableExists("iMouse", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("ViewMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("InvViewMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("ProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("InvProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("JitteredProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("InvJitteredProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("ViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("InvViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("JitteredViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("InvJitteredViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraPos", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraUp", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 1.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraLeft", VariableVisibility::Host, DataFieldType::Float3, "-1.0f, 0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraForward", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 0.0f, 1.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraFOV", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraAltitudeAzimuth", VariableVisibility::Host, DataFieldType::Float2, "0.0f, 0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraChanged", VariableVisibility::Host, DataFieldType::Bool, "false");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraJitter", VariableVisibility::Host, DataFieldType::Float2, "0.5f, 0.5f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraJitterRaw", VariableVisibility::Host, DataFieldType::Float2, "0.5f, 0.5f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraNearPlane", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("CameraFarPlane", VariableVisibility::Host, DataFieldType::Float, "0.0f");
+                    Example::s_thisExample->EnsureSystemVariableExists("ShadingRateImageTileSize", VariableVisibility::Host, DataFieldType::Uint, "16");
+                    Example::s_thisExample->EnsureSystemVariableExists("WindowSize", VariableVisibility::Host, DataFieldType::Float2, "1.0f, 1.0f");
+                    g_renderGraphDirty = true;
+                }
+
+                ShowUIToolTip("Add all the system variables that the viewer can use.");
+            }
+        ;
+
         Variable newItem;
         newItem.name = "NewVariable";
-        ShowDataWindow("Variables", g_renderGraph.variables, g_showWindows.Variables, TypePaths::Make(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_variables), newItem, [](size_t index, const Variable& item) { return item.name; });
+        ShowDataWindow("Variables", g_renderGraph.variables, g_showWindows.Variables, TypePaths::Make(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_variables), newItem, [](size_t index, const Variable& item) { return item.name; }, AddSystemVarsButton);
     }
 
     void ShowShadersWindow()
@@ -1952,9 +2008,153 @@ struct Example :
 
     void ShowStructsWindow()
     {
+        // A button for adding the system variables
+        auto AddStructsButton = []()
+            {
+                // show build menu
+                std::vector<const char*> labels;
+                labels.push_back("Vertex");
+                labels.push_back("Material");
+                labels.push_back("Light");
+
+                static int s_makeStructType = 0;
+
+                std::string buildName = "Make Struct: ";
+                if ((int)s_makeStructType < labels.size())
+                {
+                    buildName += "\"";
+                    buildName += labels[(int)s_makeStructType];
+                    buildName += "\" ";
+                }
+
+                {
+                    ImGui::SameLine();
+                    ImGuiStyle& style = ImGui::GetStyle();
+					ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x, 0.0f));
+                    if (ImGui::Button(buildName.c_str()))
+                    {
+                        g_renderGraphDirty = true;
+
+                        switch (s_makeStructType)
+                        {
+                            case 0:
+                            {
+                                Struct newStruct;
+                                newStruct.name = GetUniqueStructName(g_renderGraph, "Vertex");
+                                newStruct.fields.resize(10);
+                                newStruct.fields[0].name = "Position";
+                                newStruct.fields[0].type = DataFieldType::Float3;
+                                newStruct.fields[0].semantic = StructFieldSemantic::Position;
+                                newStruct.fields[1].name = "Color";
+                                newStruct.fields[1].type = DataFieldType::Float4;
+                                newStruct.fields[1].semantic = StructFieldSemantic::Color;
+                                newStruct.fields[2].name = "Normal";
+                                newStruct.fields[2].type = DataFieldType::Float3;
+                                newStruct.fields[2].semantic = StructFieldSemantic::Normal;
+                                newStruct.fields[3].name = "Tangent";
+                                newStruct.fields[3].type = DataFieldType::Float4;
+                                newStruct.fields[3].semantic = StructFieldSemantic::Tangent;
+                                newStruct.fields[4].name = "UV0";
+                                newStruct.fields[4].type = DataFieldType::Float4;
+                                newStruct.fields[4].semantic = StructFieldSemantic::UV;
+                                newStruct.fields[4].semanticIndex = 0;
+                                newStruct.fields[5].name = "UV1";
+                                newStruct.fields[5].type = DataFieldType::Float4;
+                                newStruct.fields[5].semantic = StructFieldSemantic::UV;
+                                newStruct.fields[5].semanticIndex = 1;
+                                newStruct.fields[6].name = "UV2";
+                                newStruct.fields[6].type = DataFieldType::Float4;
+                                newStruct.fields[6].semantic = StructFieldSemantic::UV;
+                                newStruct.fields[6].semanticIndex = 2;
+                                newStruct.fields[7].name = "UV3";
+                                newStruct.fields[7].type = DataFieldType::Float4;
+                                newStruct.fields[7].semantic = StructFieldSemantic::UV;
+                                newStruct.fields[7].semanticIndex = 3;
+                                newStruct.fields[8].name = "MaterialID";
+                                newStruct.fields[8].type = DataFieldType::Int;
+                                newStruct.fields[8].semantic = StructFieldSemantic::MaterialID;
+                                newStruct.fields[9].name = "ShapeID";
+                                newStruct.fields[9].type = DataFieldType::Int;
+                                newStruct.fields[9].semantic = StructFieldSemantic::ShapeID;
+                                g_renderGraph.structs.push_back(newStruct);
+                                break;
+                            }
+                            case 1:
+                            {
+                                Struct newStruct;
+                                newStruct.name = GetUniqueStructName(g_renderGraph, "Material");
+                                newStruct.fields.resize(7);
+                                newStruct.fields[0].name = "BaseColor";
+                                newStruct.fields[0].type = DataFieldType::Float4;
+                                newStruct.fields[0].semantic = StructFieldSemantic::Material_BaseColor;
+                                newStruct.fields[1].name = "Emissive";
+                                newStruct.fields[1].type = DataFieldType::Float3;
+                                newStruct.fields[1].semantic = StructFieldSemantic::Material_Emissive;
+                                newStruct.fields[2].name = "Metallic";
+                                newStruct.fields[2].type = DataFieldType::Float;
+                                newStruct.fields[2].semantic = StructFieldSemantic::Material_Metallic;
+                                newStruct.fields[3].name = "Roughness";
+                                newStruct.fields[3].type = DataFieldType::Float;
+                                newStruct.fields[3].semantic = StructFieldSemantic::Material_Roughness;
+                                newStruct.fields[4].name = "AlphaMode";
+                                newStruct.fields[4].type = DataFieldType::Int;
+                                newStruct.fields[4].semantic = StructFieldSemantic::Material_AlphaMode;
+                                newStruct.fields[5].name = "AlphaCutoff";
+                                newStruct.fields[5].type = DataFieldType::Float;
+                                newStruct.fields[5].semantic = StructFieldSemantic::Material_AlphaCutoff;
+                                newStruct.fields[6].name = "DoubleSided";
+                                newStruct.fields[6].type = DataFieldType::Int;
+                                newStruct.fields[6].semantic = StructFieldSemantic::Material_DoubleSided;
+                                g_renderGraph.structs.push_back(newStruct);
+                                break;
+                            }
+                            case 2:
+                            {
+                                Struct newStruct;
+                                newStruct.name = GetUniqueStructName(g_renderGraph, "Light");
+                                newStruct.fields.resize(4);
+                                newStruct.fields[0].name = "PosDir";
+                                newStruct.fields[0].type = DataFieldType::Float4;
+                                newStruct.fields[0].semantic = StructFieldSemantic::Light_PosDir;
+                                newStruct.fields[1].name = "ColorIntensity";
+                                newStruct.fields[1].type = DataFieldType::Float4;
+                                newStruct.fields[1].semantic = StructFieldSemantic::Light_ColorIntensity;
+                                newStruct.fields[2].name = "Range";
+                                newStruct.fields[2].type = DataFieldType::Float;
+                                newStruct.fields[2].semantic = StructFieldSemantic::Light_Range;
+                                newStruct.fields[3].name = "SpotInnerOuterRad";
+                                newStruct.fields[3].type = DataFieldType::Float2;
+                                newStruct.fields[3].semantic = StructFieldSemantic::Light_SpotInnerOuterRad;
+                                g_renderGraph.structs.push_back(newStruct);
+                                break;
+                            }
+                        }
+                    }
+
+                    ImGui::SameLine();
+                    if (ImGui::ArrowButton("##ChooseBackend", ImGuiDir_Down))
+                        ImGui::OpenPopup("PopupBuildBackend");
+					ImGui::PopStyleVar(1);
+                }
+
+				if (ImGui::BeginPopupContextItem("PopupBuildBackend"))
+				{
+                    for (size_t labelIndex = 0; labelIndex < labels.size(); ++labelIndex)
+                    {
+                        bool checked = (int)s_makeStructType == labelIndex;
+                        ImGuiMenuItem(labels[labelIndex], 0, nullptr, &checked);
+                        if (checked)
+                            s_makeStructType = (int)labelIndex;
+                    }
+
+					ImGui::EndPopup();
+                }
+            }
+        ;
+
         Struct newItem;
         newItem.name = "NewStruct";
-        ShowDataWindow("Structs", g_renderGraph.structs, g_showWindows.Structs, TypePaths::Make(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_structs), newItem, [](size_t index, const Struct& item) { return item.name; });
+        ShowDataWindow("Structs", g_renderGraph.structs, g_showWindows.Structs, TypePaths::Make(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_structs), newItem, [](size_t index, const Struct& item) { return item.name; }, AddStructsButton);
     }
 
     void ShowFileCopiesWindow()
@@ -2036,6 +2236,15 @@ struct Example :
                     name << GetRHS(item.ALiteral, item.ANode, item.AVar, item.AVarIndex);
                     name << "%";
                     name << GetRHS(item.BLiteral, item.BNode, item.BVar, item.BVarIndex);
+                    break;
+                }
+                case SetVariableOperator::Pow:
+                {
+                    name << "Pow(";
+                    name << GetRHS(item.ALiteral, item.ANode, item.AVar, item.AVarIndex);
+                    name << ",";
+                    name << GetRHS(item.BLiteral, item.BNode, item.BVar, item.BVarIndex);
+                    name << ")";
                     break;
                 }
                 case SetVariableOperator::PowerOf2GE:
@@ -2125,37 +2334,6 @@ struct Example :
         bool keypressesAllowed = !ImGui::GetIO().WantTextInput;
         if (ImGui::Button("Zoom to Content (F)") || (keypressesAllowed && ImGui::IsKeyPressed(ImGui::GetKeyIndex(ImGuiKey_F))))
             ed::NavigateToContent();
-
-        ImGui::SameLine();
-        if (ImGui::Button("Add System Vars"))
-        {
-            EnsureVariableExists("MouseState", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
-            EnsureVariableExists("MouseStateLastFrame", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
-            EnsureVariableExists("iResolution", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 0.0f, 0.0f");
-            EnsureVariableExists("iTime", VariableVisibility::Host, DataFieldType::Float, "0.0f");
-            EnsureVariableExists("iTimeDelta", VariableVisibility::Host, DataFieldType::Float, "0.0f");
-            EnsureVariableExists("iFrameRate", VariableVisibility::Host, DataFieldType::Float, "0.0f");
-            EnsureVariableExists("iFrame", VariableVisibility::Host, DataFieldType::Int, "0");
-            EnsureVariableExists("iMouse", VariableVisibility::Host, DataFieldType::Float4, "0.0f, 0.0f, 0.0f, 0.0f");
-            EnsureVariableExists("ViewMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("InvViewMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("ProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("InvProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("JitteredProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("InvJitteredProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("ViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("InvViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("JitteredViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("InvJitteredViewProjMtx", VariableVisibility::Host, DataFieldType::Float4x4, "1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, 0.0f,   0.0f, 0.0f, 0.0f, 1.0f");
-            EnsureVariableExists("CameraPos", VariableVisibility::Host, DataFieldType::Float3, "0.0f, 0.0f, 0.0f");
-            EnsureVariableExists("CameraAltitudeAzimuth", VariableVisibility::Host, DataFieldType::Float2, "0.0f, 0.0f");
-            EnsureVariableExists("CameraChanged", VariableVisibility::Host, DataFieldType::Bool, "false");
-            EnsureVariableExists("CameraJitter", VariableVisibility::Host, DataFieldType::Float2, "0.5f, 0.5f");
-            EnsureVariableExists("CameraNearPlane", VariableVisibility::Host, DataFieldType::Float, "0.0f");
-            EnsureVariableExists("CameraFarPlane", VariableVisibility::Host, DataFieldType::Float, "0.0f");
-            EnsureVariableExists("ShadingRateImageTileSize", VariableVisibility::Host, DataFieldType::Uint, "16");
-            EnsureVariableExists("WindowSize", VariableVisibility::Host, DataFieldType::Float2, "1.0f, 1.0f");
-        }
 
         // Global property editing
         g_renderGraphDirty |= ShowUI(g_renderGraph, nullptr, nullptr, g_renderGraph, TypePaths::cEmpty);
@@ -2547,7 +2725,7 @@ struct Example :
         for (int i = 0; i < int(ExternalNodeData::c_index__Count); ++i)
         {
             ExternalNodeInfo& nodeInfo = ret[i];
-            nodeInfo.nodeType = i + 1;
+            nodeInfo.nodeType = i + ExternalNodeData::c_index__None + 1;
 
             switch (nodeInfo.nodeType)
             {
@@ -2666,7 +2844,7 @@ struct Example :
             std::string dragFileName = GetAndClearDragFile();
             if (!dragFileName.empty())
             {
-                if (!g_renderGraphDirty || AskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
+                if (!g_renderGraphDirty || ForceAskForConfirmation("You have unsaved changes, are you sure you want to proceed?"))
                     LoadJSONFile(dragFileName.c_str());
             }
         }
@@ -3263,7 +3441,7 @@ struct Example :
                     ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(128, 128, 255, 255)); \
                 else \
                     ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 128, 64, 255)); \
-                if (_TYPE::c_showInEditor && ImGuiMenuItem(_TYPE::c_editorName.c_str())) \
+                if (_TYPE::c_showInEditor && ImGui::MenuItem(_TYPE::c_editorName.c_str())) \
                 { \
                     RenderGraphNode newNode; \
                     newNode._index = RenderGraphNode::c_index_##_NAME; \
@@ -3303,14 +3481,14 @@ struct Example :
                         if (externalNodeInfo.subfolderColor != 0)
                             ImGui::PushStyleColor(ImGuiCol_Text, externalNodeInfo.subfolderColor);
 
-                        showSubfolderContents = ImGuiMenuItem(lastSubfolder.c_str());
+                        showSubfolderContents = ImGui::BeginMenu(lastSubfolder.c_str());
 
                         if (externalNodeInfo.subfolderColor != 0)
                             ImGui::PopStyleColor();
                     }
                 }
 
-                if (showSubfolderContents && ImGuiMenuItem(externalNodeInfo.name.c_str()))
+                if (showSubfolderContents && ImGui::MenuItem(externalNodeInfo.name.c_str()))
                 {
                     std::string nodeName = externalNodeInfo.subfolder + std::string(" ") + externalNodeInfo.name;
                     std::string newNodeName = GetUniqueNodeName(g_renderGraph, nodeName.c_str());
@@ -3331,7 +3509,7 @@ struct Example :
 
             ImGui::Separator();
 
-            if (ImGuiMenuItem("Group"))
+            if (ImGui::MenuItem("Group"))
             {
                 const ImVec2 defaultSize = ImVec2(380, 154);
 
@@ -3353,8 +3531,16 @@ struct Example :
 
         ed::End();
 
+        // When loading via command line (like, from a button from another app), it isn't ready to NavigateToContent
+        // on ths first frame, so delay doing that for a few frames.  Works fine for opening from the menu as well.
         if (g_renderGraphFirstFrame)
-            ed::NavigateToContent();
+            g_renderGraphLoadFocusCountdown = 5;
+        if (g_renderGraphLoadFocusCountdown > 0)
+        {
+            g_renderGraphLoadFocusCountdown--;
+            if (g_renderGraphLoadFocusCountdown == 0)
+                ed::NavigateToContent(0.0f);
+        }
 
         ed::SetCurrentEditor(nullptr);
 

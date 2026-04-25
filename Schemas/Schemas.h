@@ -8,8 +8,9 @@
 #include "DataFieldTypes.h"
 #include "SchemasVariables.h"
 #include "SchemasShaders.h"
-#include "RenderGraphNodes.h"
+#include "RenderGraphNodeHelpers.h"
 #include "PreviewWindow/PreviewWindowSchemas.h"
+#include "RenderGraphNodes.h"
 #include "Browser/BrowserSchemas.h"
 #include "Misc/BackendTemplateSchemas.h"
 #include "WebGPU/WebGPUSchemas.h"
@@ -167,6 +168,8 @@ ENUM_BEGIN(SetVariableOperator, "")
     ENUM_ITEM(Multiply, "*")
     ENUM_ITEM(Divide, "/")
     ENUM_ITEM(Modulo, "%")
+
+    ENUM_ITEM(Pow, "pow(A, B)")
 
     ENUM_ITEM(PowerOf2GE, "The next power of two, greater or equal to the current value")
 

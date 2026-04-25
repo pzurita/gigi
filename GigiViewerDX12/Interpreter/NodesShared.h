@@ -173,6 +173,7 @@ inline DXGI_FORMAT TextureFormatToDXGI_FORMAT(TextureFormat textureFormat)
 		case TextureFormat::D32_Float_S8: return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 		case TextureFormat::D24_Unorm_S8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
         case TextureFormat::BC1_Unorm: return DXGI_FORMAT_BC1_UNORM;
+        case TextureFormat::BC3_Unorm: return DXGI_FORMAT_BC3_UNORM;
         case TextureFormat::BC4_Unorm: return DXGI_FORMAT_BC4_UNORM;
 		case TextureFormat::BC4_Snorm: return DXGI_FORMAT_BC4_SNORM;
 		case TextureFormat::BC5_Unorm: return DXGI_FORMAT_BC5_UNORM;
@@ -347,6 +348,23 @@ inline DataFieldTypeInfoStructDX12 DataFieldTypeInfoDX12(DataFieldType type)
     }
 }
 
+// Returns true if the node really wants "Any" format
+inline bool IsDesiredFormatAny(const GigiInterpreterPreviewWindowDX12& interpreter, const RenderGraphNode_Resource_Texture& node, int rootNodeId = -1)
+{
+    // protect against dependency loops
+    if (rootNodeId == -1)
+        rootNodeId = node.nodeIndex;
+    else if (rootNodeId == node.nodeIndex)
+        return false;
+
+	if (node.format.variable.variableIndex != -1)
+        return false;
+	else if (node.format.node.textureNode)
+		return IsDesiredFormatAny(interpreter, *node.format.node.textureNode, rootNodeId);
+	else
+        return node.format.format == TextureFormat::Any;
+}
+
 inline DXGI_FORMAT GetDesiredFormat(const GigiInterpreterPreviewWindowDX12& interpreter, const RenderGraphNode_Resource_Texture& node, int rootNodeId = -1)
 {
 	// protect against dependency loops
@@ -442,6 +460,20 @@ inline BufferFormatInfo GetBufferFormatInfo(const GigiInterpreterPreviewWindowDX
 
 inline IVec3 GetDesiredSize(const GigiInterpreterPreviewWindowDX12& interpreter, const RenderGraphNode_Resource_Texture& node, int rootNodeId = -1)
 {
+    // Protect against dependency loops
+    static std::unordered_set<int> visitedNodeIds;
+    if (rootNodeId == -1)
+    {
+        rootNodeId = node.nodeIndex;
+        visitedNodeIds.clear();
+    }
+    if (visitedNodeIds.find(node.nodeIndex) != visitedNodeIds.end())
+    {
+        GigiAssert(false, "GetDesiredSize() hit a dependency loop for node \"%s\"", GetNodeName(interpreter.GetRenderGraph(), rootNodeId).c_str());
+        return IVec3{ 0, 0, 0 };
+    }
+    visitedNodeIds.insert(node.nodeIndex);
+
 	// If this is an imported texture, the size is whatever it has been set to
 	IVec3 ret = { 1, 1, 1 };
 	if (node.visibility == ResourceVisibility::Imported)
@@ -453,14 +485,7 @@ inline IVec3 GetDesiredSize(const GigiInterpreterPreviewWindowDX12& interpreter,
 		return ret;
 	}
 
-	// protect against dependency loops
-	if (rootNodeId == -1)
-		rootNodeId = node.nodeIndex;
-	else if (rootNodeId == node.nodeIndex)
-		return IVec3{ 0, 0, 0 };
-
 	// Get desired size
-
 	if (node.size.variable.variableIndex != -1)
 	{
 		GigiInterpreterPreviewWindowDX12::RuntimeVariable rtVar = interpreter.GetRuntimeVariable(node.size.variable.variableIndex);

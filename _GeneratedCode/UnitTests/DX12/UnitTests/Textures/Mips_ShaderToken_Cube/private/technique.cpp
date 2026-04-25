@@ -708,6 +708,7 @@ namespace Mips_ShaderToken_Cube
             m_internal.texture_Output = nullptr;
         }
 
+        // Loaded from: ..\skyboxes\test_%s.png
         if(m_internal.texture__loadedTexture_0)
         {
             s_delayedRelease.Add(m_internal.texture__loadedTexture_0);
@@ -853,6 +854,7 @@ namespace Mips_ShaderToken_Cube
         }
 
         // _loadedTexture_0
+        // Loaded from: ..\skyboxes\test_%s.png
         {
             if (!m_internal.texture__loadedTexture_0)
             {
@@ -883,7 +885,7 @@ namespace Mips_ShaderToken_Cube
                         "Back"
                     };
 
-                    sprintf_s(indexedFileName, "%lsassets/..\\skyboxes\\Test_%s.png", s_techniqueLocation.c_str(), c_cubeMapNames[textureIndex]);
+                    sprintf_s(indexedFileName, "%lsassets/../skyboxes/test_%s.png", s_techniqueLocation.c_str(), c_cubeMapNames[textureIndex]);
                     DX12Utils::TextureCache::Texture loadedTextureSlice = DX12Utils::TextureCache::GetAs(indexedFileName, true, desiredType, formatInfo.sRGB, formatInfo.channelCount);
 
                     if(!loadedTextureSlice.Valid())
@@ -918,7 +920,7 @@ namespace Mips_ShaderToken_Cube
                 m_internal.texture__loadedTexture_0_size[2] = size[2];
                 m_internal.texture__loadedTexture_0_numMips = desiredNumMips;
                 m_internal.texture__loadedTexture_0_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::TextureCube, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
+                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, m_internal.texture__loadedTexture_0_format, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::TextureCube, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
 
 
                 std::vector<unsigned char> pixels;

@@ -21,8 +21,7 @@
 #include "DX12Utils/Profiler.h"
 #include "DX12Utils/FileCache.h"
 #include "DX12Utils/FileWatcher.h"
-#include "DX12Utils/ObjCache.h"
-#include "DX12Utils/FBXCache.h"
+#include "DX12Utils/SceneDataCache.h"
 #include "DX12Utils/PLYCache.h"
 
 #include "pix3.h"
@@ -135,6 +134,19 @@ public:
 
 			device->CreateCommandSignature(&dispatchDesc, nullptr, IID_PPV_ARGS(&m_commandSignatureDrawIndexed));
 		}
+        // DispatchMesh
+        {
+            D3D12_INDIRECT_ARGUMENT_DESC dispatchArg = {};
+            dispatchArg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+
+            D3D12_COMMAND_SIGNATURE_DESC dispatchDesc = {};
+            dispatchDesc.ByteStride = sizeof(uint32_t) * 5;
+            dispatchDesc.NumArgumentDescs = 1;
+            dispatchDesc.pArgumentDescs = &dispatchArg;
+            dispatchDesc.NodeMask = 0x0;
+
+            device->CreateCommandSignature(&dispatchDesc, nullptr, IID_PPV_ARGS(&m_commandSignatureDispatchMesh));
+        }
 
 		// DX12 capabilities
 		if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &m_dx12_options, sizeof(m_dx12_options))))
@@ -186,6 +198,24 @@ public:
 		return true;
 	}
 
+    void OnPreNodeExecute(const RenderGraphNode& node)
+    {
+        std::string label;
+        ExecuteOnNode(node,
+            [&label](auto& node)
+            {
+                label = std::string("[") + node.c_shorterTypeName + std::string(": ") + node.name + std::string("] ");
+            }
+        );
+
+        m_transitions.SetTransitionLogScope(label.c_str());
+    }
+
+    void OnPostNodeExecute(const RenderGraphNode& node)
+    {
+        m_transitions.SetTransitionLogScope(nullptr);
+    }
+
 	void WriteGPUResource(const char* viewableResourceName, int subresourceIndex, const char* data, size_t size)
 	{
 		std::vector<char> storedData(size);
@@ -198,8 +228,8 @@ public:
 	{
 		m_files.ClearCache();
 		m_textures.ClearCache();
-		m_objs.ClearCache();
-		m_fbxs.ClearCache();
+		m_scenes.ClearCache();
+        m_plys.ClearCache();
 	}
 
 	// This assumes that there are no more frames in flight and that it's safe to immediately release everything
@@ -291,6 +321,11 @@ public:
             m_commandSignatureDrawIndexed = nullptr;
         }
 
+        if (m_commandSignatureDispatchMesh)
+        {
+            m_commandSignatureDispatchMesh->Release();
+            m_commandSignatureDispatchMesh = nullptr;
+        }
 
 		if (m_dxrDevice)
 		{
@@ -428,16 +463,10 @@ public:
 							m_logFn(LogLevel::Error, "Tried to remove modifiled file from the texture cache, but it wasn't there! \"%s\"", fileName.c_str());
 						break;
 					}
-					case FileWatchOwner::ObjCache:
+					case FileWatchOwner::SceneCache:
 					{
-						if (!m_objs.Remove(fileName.c_str()))
-							m_logFn(LogLevel::Error, "Tried to remove modifiled file from the object cache, but it wasn't there! \"%s\"", fileName.c_str());
-						break;
-					}
-					case FileWatchOwner::FBXCache:
-					{
-						if (!m_fbxs.Remove(fileName.c_str()))
-							m_logFn(LogLevel::Error, "Tried to remove modifiled file from the FBX cache, but it wasn't there! \"%s\"", fileName.c_str());
+						if (!m_scenes.Remove(fileName.c_str()))
+							m_logFn(LogLevel::Error, "Tried to remove modifiled file from the scene cache, but it wasn't there! \"%s\"", fileName.c_str());
 						break;
 					}
 					case FileWatchOwner::PLYCache:
@@ -492,17 +521,6 @@ public:
 		bool ret = true;
 		{
 			ScopeProfiler _p(m_profiler, "Total", m_renderGraph.name.c_str(), true, false);
-
-			// Remove imported textures that are marked as stale.
-			// Only happens in OnCompileOK() but no better place to do this work it at the moment.
-			std::vector<std::string> keysToRemove;
-			for (auto& it : m_importedResources)
-			{
-				if (it.second.stale)
-					keysToRemove.push_back(it.first);
-			}
-			for (const std::string& key : keysToRemove)
-				m_importedResources.erase(key);
 
 			// Let systems know that a new frame is happening
 			m_uploadBufferTracker.OnNewFrame(m_maxFramesInFlight);
@@ -561,6 +579,20 @@ public:
 
 		// Clear out the GPU resource writes
 		m_GPUResourceWrites.clear();
+
+        // Remove imported textures that are marked as stale.
+        // Being set as stale only happens in OnCompileOK().
+        // Being stale is cleared on node init and node execute.
+        {
+            std::vector<std::string> keysToRemove;
+            for (auto& it : m_importedResources)
+            {
+                if (it.second.stale)
+                    keysToRemove.push_back(it.first);
+            }
+            for (const std::string& key : keysToRemove)
+                m_importedResources.erase(key);
+        }
 
 		return ret;
 	}
@@ -636,6 +668,9 @@ public:
 	{
 		std::string fileName;
 		bool CSVHeaderRow = true; // If reading a CSV, and this is true, it will skip everything up to the first newline, to ignore a header row.
+        GGUserFile_LoadBufferAs loadBufferAs = GGUserFile_LoadBufferAs::Auto;
+        GGUserFile_SceneDataStream dataStream = GGUserFile_SceneDataStream::GeometryFlat;
+        std::string materialShaderFile;
 		int structIndex = -1;
 		DataFieldType type = DataFieldType::Count;
 		int count = 1;
@@ -653,8 +688,14 @@ public:
             0.0f, 0.0f, 0.0f, 1.0f,
         };
 
+        LoadPLYSettings PLYSettings;
+
 		// Cooperative vectors
 		CooperativeVectorData cvData;
+
+        // Transient. Do not serialize. Calculated for convenience
+        float boundsMin[3] = { 0.0f, 0.0f, 0.0f };
+        float boundsMax[3] = { 0.0f, 0.0f, 0.0f };
 	};
 
 	struct ImportedResourceDesc
@@ -673,6 +714,8 @@ public:
 		int resourceIndex = -1;
 		ImportedResourceState state = ImportedResourceState::dirty;
 		bool resetEveryFrame = true;
+
+		// This flag being true means that nothing in the render graph wants this entry, and it is safe to delete.
 		bool stale = false;
 
 		// specific type info
@@ -791,12 +834,8 @@ public:
 		return m_files;
 	}
 
-	ObjCache& getObjCache() {
-		return m_objs;
-	}
-
-	FBXCache& getFBXCache() {
-		return m_fbxs;
+	SceneDataCache& getSceneDataCache() {
+		return m_scenes;
 	}
 
 	PLYCache& getPLYCache() {
@@ -820,8 +859,7 @@ public:
 		FileCache = 0,
 		Shaders,
 		TextureCache,
-		ObjCache,
-		FBXCache,
+        SceneCache,
 		PLYCache,
 		GGFile,
 
@@ -859,6 +897,7 @@ public: // access for CompileShader()
 
     std::vector<ShaderDefine> m_envDefines;
 
+    ID3D12DescriptorHeap* getSRVHeap() const { return m_SRVHeap; }
 private:
 	// there is an "OnNodeAction()" function defined for each node type, for initialization and execution.
 	// clang-format off
@@ -911,8 +950,7 @@ private:
 	TransitionTracker m_transitions;
 	TextureCache m_textures;
 	FileCache m_files;
-	ObjCache m_objs;
-	FBXCache m_fbxs;
+    SceneDataCache m_scenes;
 	PLYCache m_plys;
 	DelayedReleaseTracker m_delayedRelease;
 	Profiler m_profiler;
@@ -959,6 +997,7 @@ private:
 	ID3D12CommandSignature* m_commandSignatureDispatch = nullptr;
 	ID3D12CommandSignature* m_commandSignatureDraw = nullptr;
 	ID3D12CommandSignature* m_commandSignatureDrawIndexed = nullptr;
+    ID3D12CommandSignature* m_commandSignatureDispatchMesh = nullptr;
 
     static GigiInterpreterPreviewWindowDX12* s_interpreter;
 };
@@ -970,8 +1009,7 @@ inline const char* EnumToString(GigiInterpreterPreviewWindowDX12::FileWatchOwner
 		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::FileCache: return "FileCache";
 		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::Shaders: return "Shaders";
 		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::TextureCache: return "TextureCache";
-		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::ObjCache: return "ObjCache";
-		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::FBXCache: return "FBXCache";
+		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::SceneCache: return "SceneCache";
 		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::PLYCache: return "PLYCache";
 		case GigiInterpreterPreviewWindowDX12::FileWatchOwner::GGFile: return "GGFile";
 		default: return "<unknown>";

@@ -30,6 +30,9 @@
 #include "backends/imgui_impl_dx12.h"
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <oleidl.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <tchar.h>
 #include <string>
 #include <stdarg.h>
@@ -60,6 +63,7 @@
 #include "Audio.h"
 #include "WebCam.h"
 #include "Shared/UI/Shared.h"
+#include "Shared/UI/WindowPersist.h"
 
 #include <nv-api/nvapi.h>
 #pragma comment(lib, "amd64/nvapi64.lib")
@@ -85,8 +89,8 @@ bool g_nvInitialized = false;
 
 #define BREAK_ON_GIGI_ASSERTS() false
 
-static const UINT D3D12SDKVersion_Preview = 717;
-static const UINT D3D12SDKVersion_Retail = 616;
+static const UINT D3D12SDKVersion_Preview = 719;
+static const UINT D3D12SDKVersion_Retail = 619;
 
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12SDKVersion_Retail; }
 extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\external\\AgilitySDK\\Retail\\bin\\"; }
@@ -97,7 +101,6 @@ static const UUID ExperimentalFeaturesEnabled[] =
 {
     D3D12ExperimentalShaderModels,
     D3D12CooperativeVectorExperiment,
-    D3D12ExperimentalShaderModels,
     D3D12StateObjectsExperiment,
 };
 
@@ -139,6 +142,8 @@ static FrameContext                 g_frameContext[NUM_FRAMES_IN_FLIGHT] = {};
 static UINT                         g_frameIndex = 0;
 
 static bool g_useWarpAdapter = false;
+
+static WindowPersist g_windowPersist;
 
 HWND g_hwnd = NULL;
 static int const                    NUM_BACK_BUFFERS = 3;
@@ -197,12 +202,13 @@ static float g_forcedFrameDeltaTime = 0.0f;
 
 static bool g_forceEnableProfiling = false;
 
-static bool g_meshInfoOpenPopup = false;
-static std::string g_meshInfoName = "";
-
 static GGViewerConfig g_viewerConfig;
 
-RecentFiles g_recentFiles("Software\\GigiViewer");
+// GigiEdit and GigiViewer use different recent files
+//RecentFiles g_recentFiles("Software\\GigiViewer");
+// GigiEdit and GigiViewer use the same recent files
+RecentFiles g_recentFiles("Software\\GigiEdit");
+
 RecentFiles g_recentPythonScripts("Software\\GigiViewerPy");
 
 static bool g_runTests = false;
@@ -449,6 +455,17 @@ struct ResourceViewState
         type = textureType;
         nodeIndex = _nodeIndex;
         resourceIndex = _resourceIndex;
+        resourceName = "";
+    }
+
+    void Texture(int _nodeIndex, const char* _resourceName, RuntimeTypes::ViewableResource::Type textureType)
+    {
+        StoreLast();
+
+        type = textureType;
+        nodeIndex = _nodeIndex;
+        resourceIndex = -1;
+        resourceName = _resourceName;
     }
 
     void ConstantBuffer(int _nodeIndex, int _resourceIndex)
@@ -458,6 +475,17 @@ struct ResourceViewState
         type = RuntimeTypes::ViewableResource::Type::ConstantBuffer;
         nodeIndex = _nodeIndex;
         resourceIndex = _resourceIndex;
+        resourceName = "";
+    }
+
+    void ConstantBuffer(int _nodeIndex, const char* _resourceName)
+    {
+        StoreLast();
+
+        type = RuntimeTypes::ViewableResource::Type::ConstantBuffer;
+        nodeIndex = _nodeIndex;
+        resourceIndex = -1;
+        resourceName = resourceName;
     }
 
     void Buffer(int _nodeIndex, int _resourceIndex)
@@ -467,25 +495,39 @@ struct ResourceViewState
         type = RuntimeTypes::ViewableResource::Type::Buffer;
         nodeIndex = _nodeIndex;
         resourceIndex = _resourceIndex;
+        resourceName = "";
+    }
+
+    void Buffer(int _nodeIndex, const char* _resourceName)
+    {
+        StoreLast();
+
+        type = RuntimeTypes::ViewableResource::Type::Buffer;
+        nodeIndex = _nodeIndex;
+        resourceIndex = -1;
+        resourceName = _resourceName;
     }
 
     void ViewLast()
     {
-        if (nodeIndex == -1 || lastNodeIndex == -1 || resourceIndex == -1 || lastResourceIndex == -1)
+        if (nodeIndex == -1 || lastNodeIndex == -1 || (resourceIndex == -1 && resourceName.empty()) || (lastResourceIndex == -1 && lastResourceName.empty()))
             return;
 
         std::swap(type, lastType);
         std::swap(nodeIndex, lastNodeIndex);
         std::swap(resourceIndex, lastResourceIndex);
+        std::swap(resourceName, lastResourceName);
     }
 
     RuntimeTypes::ViewableResource::Type type = RuntimeTypes::ViewableResource::Type::Texture2D;
     int nodeIndex = -1;
     int resourceIndex = -1;
+    std::string resourceName;
 
     RuntimeTypes::ViewableResource::Type lastType = RuntimeTypes::ViewableResource::Type::Texture2D;
     int lastNodeIndex = -1;
     int lastResourceIndex = -1;
+    std::string lastResourceName;
 
     // These are in image space (pixels of viewed image)
     int mousePosImageX = 0;
@@ -507,6 +549,32 @@ struct ResourceViewState
         lastType = type;
         lastNodeIndex = nodeIndex;
         lastResourceIndex = resourceIndex;
+        lastResourceName = resourceName;
+    }
+
+    void Update(GigiInterpreterPreviewWindowDX12& interpreter)
+    {
+        // if there is a name, resolve that name to an index every frame.
+        // This comes up in the model viewer, when the resource index changes for the path tracing output, after the model changes and new textures are loaded etc.
+        if (resourceName.empty())
+            return;
+
+        interpreter.RuntimeDataLambda(
+            [this](auto& key, const RuntimeTypes::RenderGraphNode_Base& runtimeData)
+            {
+                int viewableResourceIndex = -1;
+                for (const RuntimeTypes::ViewableResource& viewableResource : runtimeData.m_viewableResources)
+                {
+                    viewableResourceIndex++;
+                    if (!_stricmp(viewableResource.m_displayName.c_str(), resourceName.c_str()))
+                    {
+                        resourceIndex = viewableResourceIndex;
+                        break;
+                    }
+                }
+            }
+        );
+
     }
 };
 static ResourceViewState g_resourceView;
@@ -523,6 +591,10 @@ void CleanupRenderTarget();
 void WaitForLastSubmittedFrame();
 FrameContext* WaitForNextFrameResources();
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+#include "FileDropTarget.h"
+
+static IDropTarget* g_fileDropTarget = nullptr;
 
 bool g_isForEditor = false;
 std::string g_editorIP = "";
@@ -583,6 +655,7 @@ ImVec2 g_contentRegionSize = ImVec2(1.0f, 1.0f);
 
 bool g_showCapsWindow = false;
 bool g_showViewerSettings = false;
+bool g_showTransitionLog = false;
 
 // first half are this frame, second half are last frame
 uint8_t g_keyStates[512] = {};
@@ -634,34 +707,11 @@ HANDLE SetClipboardDataEx(UINT uFormat, void *pvData, DWORD cbData)
         return NULL;
 }
 
-WINDOWPLACEMENT g_wpPrev = { sizeof(g_wpPrev) };
-void SetFullscreenMode(bool fullscreen)
+void SetFullscreenMode()
 {
-    DWORD dwStyle = GetWindowLong(g_hwnd, GWL_STYLE);
-    if (g_fullscreen)
-    {
-        MONITORINFO mi = { sizeof(mi) };
-        if (GetWindowPlacement(g_hwnd, &g_wpPrev) &&
-            GetMonitorInfo(MonitorFromWindow(g_hwnd,
-                MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLong(g_hwnd, GWL_STYLE,
-                dwStyle & ~WS_OVERLAPPEDWINDOW);
-            SetWindowPos(g_hwnd, HWND_TOP,
-                mi.rcMonitor.left, mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        }
-    } 
-    else 
-    {
-        SetWindowLong(g_hwnd, GWL_STYLE,
-            dwStyle | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(g_hwnd, &g_wpPrev);
-        SetWindowPos(g_hwnd, NULL, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-    }
+    g_windowPersist.fullscreen = g_fullscreen;
+    g_windowPersist.ApplyState(g_hwnd);
+    ShowWindow(g_hwnd, SW_RESTORE);
 }
 
 struct LogEntry
@@ -676,6 +726,13 @@ struct LogEntry
     std::string msg;
 };
 std::vector<LogEntry> g_log;
+
+struct TransitionLogEntry
+{
+    bool actualTransition = false;
+    std::string message;
+};
+std::vector<TransitionLogEntry> g_transitionLog;
 
 void AddMultiLineLogEntry(LogLevel level, char* formattedMsg)
 {
@@ -826,6 +883,9 @@ GigiInterpreterPreviewWindowDX12::ImportedResourceDesc GGUserFile_ImportedResour
         outDesc.buffer.fileName = std::filesystem::weakly_canonical(outDesc.buffer.fileName).string();
 
         outDesc.buffer.CSVHeaderRow = inDesc.buffer.CSVHeaderRow;
+        outDesc.buffer.loadBufferAs = inDesc.buffer.loadBufferAs;
+        outDesc.buffer.dataStream = inDesc.buffer.dataStream;
+        outDesc.buffer.materialShaderFile = inDesc.buffer.materialShaderFile;
         outDesc.buffer.structIndex = inDesc.buffer.structIndex;
         outDesc.buffer.type = inDesc.buffer.type;
         outDesc.buffer.count = inDesc.buffer.count;
@@ -835,6 +895,7 @@ GigiInterpreterPreviewWindowDX12::ImportedResourceDesc GGUserFile_ImportedResour
         outDesc.buffer.BLASCullMode = inDesc.buffer.BLASCullMode;
         outDesc.buffer.IsAABBs = inDesc.buffer.IsAABBs;
         outDesc.buffer.cvData = inDesc.buffer.cvData;
+        outDesc.buffer.PLYSettings = inDesc.buffer.PLYSettings;
         memcpy(outDesc.buffer.GeometryTransform, inDesc.buffer.GeometryTransform.data(), sizeof(float) * 16);
     }
 
@@ -880,6 +941,9 @@ GGUserFile_ImportedResource ImportedResourceDesc_To_GGUserFile_ImportedResource(
         outDesc.buffer.fileName = relativeFileName;
 
         outDesc.buffer.CSVHeaderRow = inDesc.buffer.CSVHeaderRow;
+        outDesc.buffer.loadBufferAs = inDesc.buffer.loadBufferAs;
+        outDesc.buffer.dataStream = inDesc.buffer.dataStream;
+        outDesc.buffer.materialShaderFile = inDesc.buffer.materialShaderFile;
         outDesc.buffer.structIndex = inDesc.buffer.structIndex;
         outDesc.buffer.type = inDesc.buffer.type;
         outDesc.buffer.count = inDesc.buffer.count;
@@ -889,6 +953,7 @@ GGUserFile_ImportedResource ImportedResourceDesc_To_GGUserFile_ImportedResource(
         outDesc.buffer.BLASCullMode = inDesc.buffer.BLASCullMode;
         outDesc.buffer.IsAABBs = inDesc.buffer.IsAABBs;
         outDesc.buffer.cvData = inDesc.buffer.cvData;
+        outDesc.buffer.PLYSettings = inDesc.buffer.PLYSettings;
         memcpy(outDesc.buffer.GeometryTransform.data(), inDesc.buffer.GeometryTransform, sizeof(float) * 16);
     }
 
@@ -909,6 +974,7 @@ void ScatterSnapshotData(const GGUserFileV2Snapshot& snapshot, bool switchingSna
         g_resourceView.type = (RuntimeTypes::ViewableResource::Type)snapshot.resourceViewType;
         g_resourceView.nodeIndex = snapshot.resourceViewNodeIndex;
         g_resourceView.resourceIndex = snapshot.resourceViewResourceIndex;
+        g_resourceView.resourceName = snapshot.resourceViewResourceName;
     }
 
     if (loadResources)
@@ -927,6 +993,16 @@ void ScatterSnapshotData(const GGUserFileV2Snapshot& snapshot, bool switchingSna
             {
                 desc.nodeIndex = g_interpreter.m_importedResources[inDesc.nodeName].nodeIndex;
                 desc.resourceIndex = g_interpreter.m_importedResources[inDesc.nodeName].resourceIndex;
+            }
+
+            // This can come up if there's a failure to load a file, and some of the imported resource data gets reset during that error state.
+            if (desc.nodeIndex >= 0 && desc.nodeIndex < g_interpreter.GetRenderGraph().nodes.size())
+            {
+                const RenderGraphNode& node = g_interpreter.GetRenderGraph().nodes[desc.nodeIndex];
+                if (node._index == RenderGraphNode::c_index_resourceTexture)
+                    desc.isATexture = true;
+                else
+                    desc.isATexture = false;
             }
 
             g_interpreter.m_importedResources[inDesc.nodeName] = desc;
@@ -950,6 +1026,7 @@ void GatherSnapshotData(GGUserFileV2Snapshot& snapshot)
     snapshot.resourceViewType = (int)g_resourceView.type;
     snapshot.resourceViewNodeIndex = g_resourceView.nodeIndex;
     snapshot.resourceViewResourceIndex = g_resourceView.resourceIndex;
+    snapshot.resourceViewResourceName = g_resourceView.resourceName;
 
     snapshot.cameraPos = g_systemVariables.camera.cameraPos;
     snapshot.cameraAltitudeAzimuth = g_systemVariables.camera.cameraAltitudeAzimuth;
@@ -1079,8 +1156,10 @@ bool ConvertGGUserFile(const GGUserFileV1& oldFile, GGUserFileV2& newFile)
     return true;
 }
 
-GGUserFileV2 LoadGGUserFile()
+GGUserFileV2 LoadGGUserFile(const RenderGraph& renderGraph)
 {
+    bool existed = false;
+
     // nothing to do if no file name
     if (g_renderGraphFileName.empty())
         return GGUserFileV2();
@@ -1108,6 +1187,7 @@ GGUserFileV2 LoadGGUserFile()
         GGUserFileVersionOnly ggUserDataVersion;
         if (ReadFromJSONFile(ggUserDataVersion, ggUserFileName.c_str()))
         {
+            // 1.x
             if (ggUserDataVersion.version == "1.0")
             {
                 GGUserFileV1 ggUserDataOld;
@@ -1115,7 +1195,8 @@ GGUserFileV2 LoadGGUserFile()
                 if (!ReadFromJSONFile(ggUserDataOld, ggUserFileName.c_str()) || !ConvertGGUserFile(ggUserDataOld, ggUserData))
                     loadFailed = true;
             }
-            else if (ggUserDataVersion.version == "2.0")
+            // 2.x
+            else if (StringBeginsWith(ggUserDataVersion.version.c_str(), "2."))
             {
                 if (!ReadFromJSONFile(ggUserData, ggUserFileName.c_str()))
                     loadFailed = true;
@@ -1128,10 +1209,48 @@ GGUserFileV2 LoadGGUserFile()
 
         if (loadFailed)
             ggUserData = GGUserFileV2();
+        else
+            existed = true;
+    }
+
+    // If the gguser data file didn't exist, set the imported resource settings from the nodes in the graph
+    if (!existed)
+    {
+        for (const RenderGraphNode& nodeBase : g_interpreter.GetRenderGraph().nodes)
+        {
+            switch (nodeBase._index)
+            {
+                case RenderGraphNode::c_index_resourceBuffer:
+                {
+                    const RenderGraphNode_Resource_Buffer& node = nodeBase.resourceBuffer;
+                    if (node.visibility != ResourceVisibility::Imported)
+                        continue;
+
+                    GGUserFile_ImportedResource importedResourceInfo;
+                    importedResourceInfo.nodeName = node.name;
+                    importedResourceInfo.isATexture = false;
+                    importedResourceInfo.buffer = node.importedResourceSettings;
+                    ggUserData.snapshot.importedResources.push_back(importedResourceInfo);
+                    break;
+                }
+                case RenderGraphNode::c_index_resourceTexture:
+                {
+                    const RenderGraphNode_Resource_Texture& node = nodeBase.resourceTexture;
+                    if (node.visibility != ResourceVisibility::Imported)
+                        continue;
+
+                    GGUserFile_ImportedResource importedResourceInfo;
+                    importedResourceInfo.nodeName = node.name;
+                    importedResourceInfo.isATexture = true;
+                    importedResourceInfo.texture = node.importedResourceSettings;
+                    ggUserData.snapshot.importedResources.push_back(importedResourceInfo);
+                    break;
+                }
+            }
+        }
     }
 
     // restore the saved data
-    g_interpreter.m_importedResources.clear();
     ScatterSnapshotData(ggUserData.snapshot, false, true, true, true);
     g_syncInterval = ggUserData.syncInterval;
     g_systemVariables = ggUserData.systemVars;
@@ -1184,6 +1303,8 @@ bool HandleOpenNonGGFile(const char* fileName)
 
         {".obj", Viewer::Model},
         {".fbx", Viewer::Model},
+        {".gltf", Viewer::Model},
+        {".glb", Viewer::Model},
 
         {".ply", Viewer::Ply},
     };
@@ -1228,7 +1349,7 @@ bool HandleOpenNonGGFile(const char* fileName)
     std::filesystem::remove_all(tempDir);
     std::filesystem::create_directories(tempDir);
 
-    std::filesystem::copy(searchPath, tempDir);
+    std::filesystem::copy(searchPath, tempDir, std::filesystem::copy_options::recursive);
 
     // Run view.py, with this filename as a command line parameter
     g_runPyFileName = std::filesystem::weakly_canonical(tempDir / std::filesystem::path("view.py")).string();
@@ -1260,10 +1381,9 @@ bool LoadGGFile(const char* fileName, bool preserveState, bool addToRecentFiles)
         cameraAltitudeAzimuth = g_systemVariables.camera.cameraAltitudeAzimuth;
     }
 
-    // save the old gg user file, and then load the new one after we change our file name
+    // save the old gg user file
     SaveGGUserFile();
     g_renderGraphFileName = fileName;
-    auto ggUserData = LoadGGUserFile();
 
     // clear if we should
     if (g_renderGraphFileName.empty())
@@ -1274,6 +1394,7 @@ bool LoadGGFile(const char* fileName, bool preserveState, bool addToRecentFiles)
     }
 
     // compile the file
+    g_interpreter.m_importedResources.clear();
     GigiCompileResult compileResult = g_interpreter.Compile(g_renderGraphFileName.c_str(), PostLoad_DX12);
 
     // Add the .gg file and any subgraph .gg files to the file watcher, whether or not compilation was successful.
@@ -1295,6 +1416,9 @@ bool LoadGGFile(const char* fileName, bool preserveState, bool addToRecentFiles)
         g_interpreter.Clear();
         return false;
     }
+
+    // Load the new gg user file
+    auto ggUserData = LoadGGUserFile(g_interpreter.GetRenderGraph());
 
     ScatterSnapshotVariables(ggUserData.snapshot);
 
@@ -1366,7 +1490,7 @@ void ReloadGGFile(bool clearCachedFiles)
     if (clearCachedFiles)
         g_interpreter.ClearCachedFiles();
 
-    LoadGGFile(g_renderGraphFileName.c_str(), true, true);
+    LoadGGFile(g_renderGraphFileName.c_str(), true, false);
 }
 
 void OnServerMessage(const PreviewMsgSC_VersionResponse& msg)
@@ -1469,6 +1593,25 @@ bool MenuOpen()
     return g_menuOpen;
 }
 
+void SaveViewerConfig()
+{
+    std::filesystem::path dir = GetLocalAppDataPath();
+    std::filesystem::create_directories(dir);
+    WriteToJSONFile(g_viewerConfig, (dir / "ViewerConfig.json").string().c_str());
+}
+
+void SaveWindowPersist()
+{
+    g_windowPersist.SaveState(g_hwnd);
+    g_viewerConfig.windowPersist = g_windowPersist.getAsString();
+    SaveViewerConfig();
+}
+
+void AppQuit() 
+{
+    SaveWindowPersist();
+    PostQuitMessage(0);
+}
 void HandleMainMenu()
 {
     g_menuOpen = false;
@@ -1485,7 +1628,7 @@ void HandleMainMenu()
             g_menuOpen = true;
             if (!g_isForEditor)
             {
-                if (ImGuiMenuItem("Open", "\xef\x81\xbc", "Ctrl+O"))
+                if (ImGuiMenuItem("Open...", "\xef\x81\xbc", "Ctrl+O"))
                 {
                     nfdchar_t* outPath = nullptr;
                     if (NFD_OpenDialog("gg", "", &outPath) == NFD_OKAY)
@@ -1508,7 +1651,7 @@ void HandleMainMenu()
 
             ImGui::Separator();
 
-            if (ImGuiMenuItem("Run Python Script", "\xef\x81\x8b", 0))
+            if (ImGuiMenuItem("Run Python Script...", "\xef\x81\x8b", 0))
             {
                 nfdchar_t* outPath = nullptr;
                 if (NFD_OpenDialog("py", "", &outPath) == NFD_OKAY)
@@ -1526,7 +1669,7 @@ void HandleMainMenu()
 #endif
 
             ImGui::Separator();
-            if (ImGuiMenuItem("Exit"))
+            if (ImGuiMenuItem("Exit", "\xef\x80\x91", "Alt+F4"))
             {
                 PostQuitMessage(0);
             }
@@ -1537,12 +1680,12 @@ void HandleMainMenu()
         if (ImGui::BeginMenu("View"))
         {
             g_menuOpen = true;
-            if (ImGuiMenuItem("Hide UI", 0, "Ctrl+U"))
+            if (ImGuiMenuItem("Hide UI", "\xef\x81\xb0", "Ctrl+U")) // Icon: Eye crossed out
                 g_hideUI = true;
 
             if (ImGuiMenuItem("Fullscreen", 0, "Ctrl+F", &g_fullscreen))
             {
-                SetFullscreenMode(g_fullscreen);
+                SetFullscreenMode();
             }
 
             ImGui::Separator();
@@ -1556,54 +1699,42 @@ void HandleMainMenu()
             ImGuiMenuItem("Render Graph", 0, "", &g_showWindows.RenderGraph);
             ImGuiMenuItem("Profiler", 0, "", &g_showWindows.Profiler);
 
-            if (!g_allowAMDFrameInterpolation)
             {
-                ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-            }
-            ImGuiMenuItem("AMD Frame Interpolation", 0, "", &g_showWindows.AMDFrameInterpolation);
-            if (!g_allowAMDFrameInterpolation)
-            {
-                ImGui::PopStyleVar();
-                ImGui::PopItemFlag();
+                ImGuiEnable enable(g_allowAMDFrameInterpolation);
+                ImGuiMenuItem("AMD Frame Interpolation", 0, "", &g_showWindows.AMDFrameInterpolation);
             }
 
-            if (!g_allowAudio)
-            {
-                ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-            }
-            ImGuiMenuItem("Audio Settings", 0, "", &g_showWindows.Audio);
-            if (!g_allowAudio)
-            {
-                ImGui::PopStyleVar();
-                ImGui::PopItemFlag();
-            }
+            ImGuiMenuItem("DX12 Capabilities", 0, "", &g_showCapsWindow);
+            ImGuiMenuItem("Resource Transitions", 0, "", &g_showTransitionLog);
 
-            if (!g_allowWebCam)
+            ImGui::Separator();
+
+            // Settings
             {
-                ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-            }
-            ImGuiMenuItem("WebCam Settings", 0, "", &g_showWindows.WebCam);
-            if (!g_allowWebCam)
-            {
-                ImGui::PopStyleVar();
-                ImGui::PopItemFlag();
+                {
+                    ImGuiEnable enable(g_allowAudio);
+                    ImGuiMenuItem("Audio Settings", 0, "", &g_showWindows.Audio);
+                }
+
+                {
+                    ImGuiEnable enable(g_allowWebCam);
+                    ImGuiMenuItem("WebCam Settings", 0, "", &g_showWindows.WebCam);
+                }
+
+                ImGuiMenuItem("Viewer Settings", 0, "", &g_showViewerSettings);
             }
 
             ImGui::Separator();
 
-            if (ImGuiMenuItem("Reset Layout", 0, ""))
+            if (ImGuiMenuItem("Reset Layout", "\xef\x80\x9e", ""))  // Icon: Arrow circle 
             {
                 g_resetLayout = true;
                 g_interpreter.m_showVariablesUI = true;
+                g_showCapsWindow = false;
+                g_showTransitionLog = false;
+                g_showViewerSettings = false;
                 g_showWindows = ShowWindowsState();
             }
-
-            ImGui::Separator();
-
-            ImGuiMenuItem("DX12 Capabilities", 0, "", &g_showCapsWindow);
 
             ImGui::EndMenu();
         }
@@ -1631,16 +1762,9 @@ void HandleMainMenu()
                 ImGui::EndMenu();
             }
 
-            if (!g_debugLayerOn)
             {
-                ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true);
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-            }
-            ImGuiMenuItem("Log DX12 Debug Layer", 0, "", &g_debugLayerShown);
-            if (!g_debugLayerOn)
-            {
-                ImGui::PopStyleVar();
-                ImGui::PopItemFlag();
+                ImGuiEnable enable(g_debugLayerOn);
+                ImGuiMenuItem("Log DX12 Debug Layer", 0, "", &g_debugLayerShown);
             }
 
             if (ImGuiMenuItem("Stable Power State", 0, "", &g_stablePowerState))
@@ -1662,8 +1786,6 @@ void HandleMainMenu()
                 if (ImGuiMenuItem("WireFrame (DrawCalls only)", 0, "", &g_interpreter.m_drawWireframe))
                     ReloadGGFile(false);
             }
-
-            ImGuiMenuItem("Viewer Settings", 0, "", &g_showViewerSettings);
 
             ImGui::EndMenu();
         }
@@ -1847,11 +1969,12 @@ void HandleMainMenu()
             float stableValue = stableSample.getStableAverage();
             if (stableValue != FLT_MAX)
             {
+                float multiplier = g_AMDFrameInterpolation.enabled ? 2.0f : 1.0f;
                 ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 255, 0, 255));
                 // option 1
 //					ImGui::Text("        FPS: %.2f (%.2gms)", 1.0f / stableValue, 1000.0f * stableValue);
                     // option 2 
-                ImGui::Text("FPS: %.2f (%.2g .. %.2g ms)", 1.0f / stableValue, 1000.0f * stableSample.getStableMin(), 1000.0f * stableSample.getStableMax());
+                ImGui::Text("FPS: %.2f (%.2g .. %.2g ms)", 1.0f / stableValue * multiplier, 1000.0f * stableSample.getStableMin() / multiplier, 1000.0f * stableSample.getStableMax() / multiplier);
                 ImGui::PopStyleColor();
             }
         }
@@ -1897,6 +2020,7 @@ void MakeInitialLayout(ImGuiID dockspace_id)
     ImGui::DockBuilderDockWindow("Shaders", dockspace_left_bottom);
     ImGui::DockBuilderDockWindow("Variables", dockspace_left);
     ImGui::DockBuilderDockWindow("Log", dockspace_bottom);
+    ImGui::DockBuilderDockWindow("Transitions", dockspace_right);
 
     ImGui::DockBuilderGetNode(dockspace_id)->LocalFlags |= ImGuiDockNodeFlags_NoWindowMenuButton | ImGuiDockNodeFlags_NoTabBar;
     ImGui::DockBuilderGetNode(dockspace_right)->LocalFlags |= ImGuiDockNodeFlags_NoWindowMenuButton;
@@ -2373,8 +2497,12 @@ void SynchronizeSystemVariables()
             // Get the resolution if we can
             float resolution[2] = { 1, 1 };
             {
+                std::string projMtxTextureName = g_systemVariables.ProjMtx_textureName;
+                if (projMtxTextureName.empty() && g_interpreter.GetRenderGraph().PrimaryOutput.nodeIndex != -1)
+                    projMtxTextureName = GetNodeName(g_interpreter.GetRenderGraph().nodes[g_interpreter.GetRenderGraph().PrimaryOutput.nodeIndex]);
+
                 bool exists = false;
-                auto rtTex = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Texture(g_systemVariables.ProjMtx_textureName.c_str(), exists);
+                auto rtTex = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Texture(projMtxTextureName.c_str(), exists);
                 if (exists)
                 {
                     resolution[0] = (float)rtTex.m_size[0];
@@ -2462,7 +2590,8 @@ void SynchronizeSystemVariables()
             }
 
             // Warn if a matrix involving projection is used, but there is no texture specified for aspect ratio
-            if (g_systemVariables.ProjMtx_textureName.empty() && (
+            if (g_systemVariables.ProjMtx_textureName.empty() &&
+                g_interpreter.GetRenderGraph().PrimaryOutput.nodeIndex == -1 && (
                 GetVariableIndex(g_interpreter.GetRenderGraph(), g_systemVariables.ProjMtx_varName.c_str()) != -1 ||
                 GetVariableIndex(g_interpreter.GetRenderGraph(), g_systemVariables.InvProjMtx_varName.c_str()) != -1 ||
                 GetVariableIndex(g_interpreter.GetRenderGraph(), g_systemVariables.JitteredProjMtx_varName.c_str()) != -1 ||
@@ -2476,7 +2605,7 @@ void SynchronizeSystemVariables()
                 static bool shown = false;
                 if (!shown)
                 {
-                    Log(LogLevel::Warn, "No texture is specified for the projection matrix aspect ratio, assuming 1:1. You can set the \"Proj Mtx Texture\" in the camera settings in the system variables tab.");
+                    Log(LogLevel::Warn, "No texture is specified for the projection matrix aspect ratio, assuming 1:1. You can set the \"Proj Mtx Texture\" in the camera settings in the system variables tab, or set the render graph primary output.");
                     shown = true;
                 }
             }
@@ -2835,6 +2964,14 @@ void ShowAMDFrameInterpolation()
     ShowToolTip("The depth buffer data");
     ShowNodeDropDown("motionVectors", RenderGraphNode::c_index_resourceTexture, g_AMDFrameInterpolation.motionVectors);
     ShowToolTip("The motion vector data");
+    ShowNodeDropDown("uiTexture", RenderGraphNode::c_index_resourceTexture, g_AMDFrameInterpolation.uiTexture);
+    ShowToolTip("The ui layer");
+    ShowNodeDropDown("hudlessTexture", RenderGraphNode::c_index_resourceTexture, g_AMDFrameInterpolation.hudlessTexture);
+    ShowToolTip("The hudlessTexture");
+
+    const char* uiRenderModeItems[] = { "Standard", "Swapchain", "Callback", "Hudless" };
+    ImGui::Combo("UI Render Mode", &g_AMDFrameInterpolation.fsrUIRenderMode, uiRenderModeItems, IM_ARRAYSIZE(uiRenderModeItems));
+    ShowToolTip("Control how the UI is composited with frame generation");
 
     // FfxApiCreateContextFramegenerationFlags
     ImGui::Text("FfxApiCreateContextFramegenerationFlags:");
@@ -2886,8 +3023,7 @@ void ShowInternalVariables()
     //hold values as they don't change that often to reduce CPU usage when vieweing interpreter states (internal variables)
     static timer t; // note: static
     static size_t c_texture_cache_val; //m_textures
-    static size_t c_obj_cache_val; //m_objs
-    static size_t c_fbx_cache_val; //m_fbxs
+    static size_t c_scene_cache_val; //m_scenes
     static size_t c_ply_cache_val; //m_plys
     static size_t c_upload_buffer_in_use_val; //m_uploadBufferTracker
     static size_t c_upload_buffer_free_size_val; //m_uploadBufferTracker
@@ -2907,11 +3043,8 @@ void ShowInternalVariables()
     if (c_texture_cache_val <= 0 || has_elapsed) {
         c_texture_cache_val = g_interpreter.getTextureCache().getCache().size();
     }
-    if (c_obj_cache_val <= 0 || has_elapsed) {
-        c_obj_cache_val = g_interpreter.getObjCache().getCache().size();
-    }
-    if (c_fbx_cache_val <= 0 || has_elapsed) {
-        c_fbx_cache_val = g_interpreter.getFBXCache().getCache().size();
+    if (c_scene_cache_val <= 0 || has_elapsed) {
+        c_scene_cache_val = g_interpreter.getSceneDataCache().getCache().size();
     }
     if (c_ply_cache_val <= 0 || has_elapsed) {
         c_ply_cache_val = g_interpreter.getPLYCache().getCache().size();
@@ -2965,14 +3098,9 @@ void ShowInternalVariables()
         ImGui::Text("%d", c_texture_cache_val);
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted("Object Cache (m_objs)");
+        ImGui::TextUnformatted("Scene Data Cache (m_scenes)");
         ImGui::TableNextColumn();
-        ImGui::Text("%d", c_obj_cache_val);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted("FBX Cache (m_fbxs)");
-        ImGui::TableNextColumn();
-        ImGui::Text("%d", c_fbx_cache_val);
+        ImGui::Text("%d", c_scene_cache_val);
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::TextUnformatted("PLY Cache (m_plys)");
@@ -3103,90 +3231,50 @@ void ShowInternalVariables()
         }
     }
 
-    if (ImGui::CollapsingHeader("OBJ Cache"))
+    if (ImGui::CollapsingHeader("Scene Data Cache"))
     {
         //hold values as they don't change that often to reduce CPU usage when vieweing interpreter states (internal variables)
-        static std::vector<std::string> c_obj_cache_details_file_display;
-        static std::vector<size_t> c_obj_cache_details_shapes;
-        static std::vector<size_t> c_obj_cache_details_materials;
-        static std::vector<size_t> c_obj_cache_details_vertices;
-        if (has_elapsed || c_obj_cache_details_file_display.size() == 0) {
-            c_obj_cache_details_file_display = {};
-            c_obj_cache_details_shapes = {};
-            c_obj_cache_details_materials = {};
-            c_obj_cache_details_vertices = {};
-            for (auto const& ent1 : g_interpreter.getObjCache().getCache()) {
+        static std::vector<std::string> c_scene_cache_details_file_display;
+        static std::vector<size_t> c_scene_cache_details_vertices;
+        static std::vector<size_t> c_scene_cache_details_lights;
+        static std::vector<size_t> c_scene_cache_details_materials;
+        if (has_elapsed || c_scene_cache_details_file_display.size() == 0) {
+            c_scene_cache_details_file_display = {};
+            c_scene_cache_details_vertices = {};
+            c_scene_cache_details_lights = {};
+            c_scene_cache_details_materials = {};
+            for (auto const& ent1 : g_interpreter.getSceneDataCache().getCache()) {
                 auto const& key = ent1.first;
                 auto const& val = ent1.second;
                 std::string base_filename = key.substr(key.find_last_of("/\\") + 1);
                 const char* for_display = base_filename.c_str();
-                c_obj_cache_details_file_display.push_back(for_display);
-                c_obj_cache_details_shapes.push_back(val.shapes.size());
-                c_obj_cache_details_materials.push_back(val.materials.size());
-                c_obj_cache_details_vertices.push_back(val.flattenedVertices.size());
+                c_scene_cache_details_file_display.push_back(for_display);
+                c_scene_cache_details_vertices.push_back(val.flattenedVertices.size());
+                c_scene_cache_details_lights.push_back(val.lights.size());
+                c_scene_cache_details_materials.push_back(val.materials.size());
             }
         }
-        if (ImGui::BeginTable("object cache details", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
+        if (ImGui::BeginTable("Scene cache details", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
         {
             ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
         	ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Shapes", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Flattened Vertices", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Lights", ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableSetupColumn("Materials", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableSetupColumn("Flattened Vertices", ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableHeadersRow();
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            for (int rowCtr = 0; rowCtr < c_obj_cache_val; rowCtr++) {
+            for (int rowCtr = 0; rowCtr < c_scene_cache_val; rowCtr++) {
                 ImGui::Text("%d", rowCtr + 1);
                 ImGui::TableNextColumn();
-                const char* full_display = c_obj_cache_details_file_display[rowCtr].c_str();
+                const char* full_display = c_scene_cache_details_file_display[rowCtr].c_str();
                 ImGui::TextUnformatted(full_display);
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", c_obj_cache_details_shapes[rowCtr]);
+                ImGui::Text("%d", c_scene_cache_details_vertices[rowCtr]);
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", c_obj_cache_details_materials[rowCtr]);
+                ImGui::Text("%d", c_scene_cache_details_lights[rowCtr]);
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", c_obj_cache_details_vertices[rowCtr]);
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-            }
-            ImGui::EndTable();
-        }
-    }
-
-    if (ImGui::CollapsingHeader("FBX Cache"))
-    {
-        //hold values as they don't change that often to reduce CPU usage when vieweing interpreter states (internal variables)
-        static std::vector<std::string> c_fbx_cache_details_file_display;
-        static std::vector<size_t> c_fbx_cache_details_vertices;
-        if (has_elapsed || c_fbx_cache_details_file_display.size() == 0) {
-            c_fbx_cache_details_file_display = {};
-            c_fbx_cache_details_vertices = {};
-            for (auto const& ent1 : g_interpreter.getFBXCache().getCache()) {
-                auto const& key = ent1.first;
-                auto const& val = ent1.second;
-                std::string base_filename = key.substr(key.find_last_of("/\\") + 1);
-                const char* for_display = base_filename.c_str();
-                c_fbx_cache_details_file_display.push_back(for_display);
-                c_fbx_cache_details_vertices.push_back(val.flattenedVertices.size());
-            }
-        }
-        if (ImGui::BeginTable("FBX cache details", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
-        {
-            ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Flattened Vertices", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableHeadersRow();
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            int rowCtr = 0;
-            for (int rowCtr = 0; rowCtr < c_fbx_cache_val; rowCtr++) {
-                ImGui::Text("%d", rowCtr + 1);
-                ImGui::TableNextColumn();
-                const char* full_display = c_fbx_cache_details_file_display[rowCtr].c_str();
-                ImGui::TextUnformatted(full_display);
-                ImGui::TableNextColumn();
-                ImGui::Text("%d", c_fbx_cache_details_vertices[rowCtr]);
+                ImGui::Text("%d", c_scene_cache_details_materials[rowCtr]);
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
             }
@@ -3444,6 +3532,126 @@ void ShowSystemVariables()
     ImGui::End();
 }
 
+std::string_view ExtractPath(std::string_view filePath)
+{
+    const size_t pos = filePath.find_last_of("/\\");
+    return (pos == std::string_view::npos) ? std::string_view{} : filePath.substr(0, pos);
+}
+const char* ExtractFileName(std::string_view filePath)
+{
+    const size_t pos = filePath.find_last_of("/\\");
+    return (pos == std::string_view::npos) ? &filePath[0] : &filePath[pos + 1];
+}
+
+enum class ShaderTableEntryColumnID
+{
+    // Compute, Pixel, FileCopy, .. 
+    Type,
+    // without path, with extension, no back slashes, can be relative or absolute
+    FileName,
+    // from shader->EntryPoint
+    EntryPoint,
+    // / or \\ slashes 
+    Path,
+    // from shader->scope
+    Scope,
+};
+// sort shader OR FileCopy
+// see ImGuiDemo on tables with sorting
+struct ShaderTableEntry
+{
+    // only one of these will be non-null, or not empty
+    const Shader* shader = {};
+    const FileCopy* fileCopy = {};
+    std::string embededFileName;
+
+    ShaderTableEntry(const Shader* inValue) : shader(inValue) {}
+    ShaderTableEntry(const FileCopy* inValue) : fileCopy(inValue) {}
+    ShaderTableEntry(const char* fileName) : embededFileName(fileName) {}
+
+    static const ImGuiTableSortSpecs* s_current_sort_specs;
+
+    int GetTypeIndex() const
+    {
+        if (!shader)
+            return 0xffffff;    // sort to last
+        return (int)shader->type;
+    }
+    const char* GetTypeStr() const
+    {
+        if (fileCopy)
+            return "Include";
+        else if (shader)
+            return EnumToString(shader->type);
+        else
+            return "Embed";
+    }
+    std::string_view GetFilePath() const
+    {
+        if (fileCopy)
+            return fileCopy->fileName;
+        else if (shader)
+            return shader->fileName;
+        else
+            return embededFileName;
+    }
+    const char* GetFileName() const
+    {
+        return ExtractFileName(GetFilePath());
+    }
+    std::string_view GetPath() const
+    {
+        return ExtractPath(GetFilePath());
+    }
+    const char* GetScope() const
+    {
+        if (!shader)
+            return "";
+        return shader->scope.c_str();
+    }
+
+    const char* GetEntryPoint() const
+    {
+        return shader ? shader->entryPoint.c_str() : "";
+    }
+
+    // see ImGui demo for tables with sorting
+    static int IMGUI_CDECL CompareWithSortSpecs(const void* lhs, const void* rhs)
+    {
+        const ShaderTableEntry* a = (const ShaderTableEntry*)lhs;
+        const ShaderTableEntry* b = (const ShaderTableEntry*)rhs;
+
+        for (int n = 0; n < s_current_sort_specs->SpecsCount; n++)
+        {
+            // Here we identify columns using the ColumnUserID value that we ourselves passed to TableSetupColumn()
+            // We could also choose to identify columns based on their index (sort_spec->ColumnIndex), which is simpler!
+            const ImGuiTableColumnSortSpecs* sort_spec = &s_current_sort_specs->Specs[n];
+            int delta = 0;
+            switch ((ShaderTableEntryColumnID)sort_spec->ColumnUserID)
+            {
+                // Note: stricmp() can be slow because it needs to consider the cureent locale
+                case ShaderTableEntryColumnID::Type:        delta = a->GetTypeIndex() - b->GetTypeIndex(); break;
+                case ShaderTableEntryColumnID::FileName:    delta = _stricmp(a->GetFileName(), b->GetFileName()); break;
+                case ShaderTableEntryColumnID::Path:        delta = a->GetPath().compare(b->GetPath()); break;
+                case ShaderTableEntryColumnID::EntryPoint:  delta = _stricmp(a->GetEntryPoint(), b->GetEntryPoint()); break;
+                case ShaderTableEntryColumnID::Scope:       delta = _stricmp(a->GetScope(), b->GetScope()); break;
+                default: IM_ASSERT(0); break;
+            }
+            if (delta > 0)
+                return (sort_spec->SortDirection == ImGuiSortDirection_Ascending) ? +1 : -1;
+            if (delta < 0)
+                return (sort_spec->SortDirection == ImGuiSortDirection_Ascending) ? -1 : +1;
+        }
+
+        // qsort() is instable so always return a way to differenciate items
+        __int64 d = (const char*)lhs - (const char*)rhs;
+        if (d < 0)return -1;
+        else if (d > 0) return 1;
+        return 0;
+    }
+};
+const ImGuiTableSortSpecs* ShaderTableEntry::s_current_sort_specs = NULL;
+
 void ShowShaders()
 {
     if (!g_showWindows.Shaders || g_hideUI)
@@ -3457,141 +3665,154 @@ void ShowShaders()
 
     const RenderGraph& renderGraph = g_interpreter.GetRenderGraph();
 
-	ImGui::Text("Shaders:");
-	ImGui::PushID("Shaders:");
-	ImGui::Indent();
+    bool showScopeColumn = false;
+    for (const auto& entry : renderGraph.shaders)
+        if (!entry.scope.empty())
+            showScopeColumn = true;
 
-	// get a sorted list of scopes
-	std::vector<std::string> scopesSorted;
+    std::vector<ShaderTableEntry> shaderTableEntries;
+    {
+        for (const auto& entry : renderGraph.shaders)
+        {
+            shaderTableEntries.push_back(&entry);
+            for (const std::string& embeddedFile : entry.embeddedFiles)
+                shaderTableEntries.push_back(ShaderTableEntry(embeddedFile.c_str()));
+        }
+        for (const auto& entry : renderGraph.fileCopies)
+        {
+            if (entry.type == FileCopyType::Shader)
+                shaderTableEntries.push_back(&entry);
+        }
+    }
+
+    ImGui::PushID("Shaders:");
+
+    ImGuiTableFlags flags =
+        ImGuiTableFlags_Resizable |
+        ImGuiTableFlags_SizingFixedFit |
+        ImGuiTableFlags_BordersOuter |
+        ImGuiTableFlags_Reorderable |
+        ImGuiTableFlags_Sortable |
+        ImGuiTableFlags_SortMulti |
+        ImGuiTableFlags_RowBg;
+
+    ImGui::BeginChild("Shaders"); // darker inside
+    if (ImGui::BeginTable("ShadersTable", showScopeColumn ? 5 : 4, flags, ImVec2(0.0f, 0.0f)))
 	{
-		// find unique scopes
-		std::unordered_set<std::string> scopes;
-		for (const Shader& shader : renderGraph.shaders)
-			scopes.insert(shader.scope);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_DefaultSort, 0.0f, (ImGuiID)ShaderTableEntryColumnID::Type);
+        ImGui::TableSetupColumn("FileName", ImGuiTableColumnFlags_DefaultSort, 0.0f, (ImGuiID)ShaderTableEntryColumnID::FileName);
+        ImGui::TableSetupColumn("EntryPoint", ImGuiTableColumnFlags_DefaultSort, 0.0f, (ImGuiID)ShaderTableEntryColumnID::EntryPoint);
+        ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_DefaultSort, 0.0f, (ImGuiID)ShaderTableEntryColumnID::Path);
+        if(showScopeColumn)
+            ImGui::TableSetupColumn("Scope", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch, 0.0f, (ImGuiID)ShaderTableEntryColumnID::Scope);
+        ImGui::TableHeadersRow();
 
-		// sort
-		for (const std::string& scope : scopes)
-			scopesSorted.push_back(scope);
-		std::sort(scopesSorted.begin(), scopesSorted.end());
-	}
+        // Sort our data if sort specs have been changed!
+        if (ImGuiTableSortSpecs* sort_specs = ImGui::TableGetSortSpecs())
+        {
+            ShaderTableEntry::s_current_sort_specs = sort_specs; // Store in variable accessible by the sort function.
+            if (!shaderTableEntries.empty())
+                qsort(shaderTableEntries.data(), (size_t)shaderTableEntries.size(), sizeof(ShaderTableEntry), ShaderTableEntry::CompareWithSortSpecs);
+            ShaderTableEntry::s_current_sort_specs = NULL;
+        }
 
-	// The list of unique shader file copies (shader includes)
-	std::map<std::string, const FileCopy*> uniqueShaderFileCopies;
-	for (const FileCopy& fileCopy : renderGraph.fileCopies)
-	{
-		if (fileCopy.type != FileCopyType::Shader)
-			continue;
-		uniqueShaderFileCopies.insert({ fileCopy.fileName, &fileCopy });
-	}
+        static int selectedItemIndex = -1;
+        int currentItemIndex = 0;
+        for (const auto& el : shaderTableEntries)
+        {
+            // todo: consider hand picked colors FileCopy not having color makes sense as it's not a shader
+//            const ImVec4 color = el.shader ? ImGui::GetStyle().Colors[ImGuiCol_Text] : ImVec4(1, 1, 1, 0.6f);
+            const ImVec4 color = el.shader ? (ImVec4)ImColor::HSV(el.GetTypeIndex() / 12.0f, 0.6f, 1.0f) : ImVec4(1, 1, 1, 0.6f);
 
-	for (const std::string& scope : scopesSorted)
-	{
-		// get a sorted list of shaders in this scope
-		std::vector<const Shader*> sortedShaders;
-		for (const Shader& shader : renderGraph.shaders)
-		{
-			if (shader.scope == scope)
-				sortedShaders.push_back(&shader);
-		}
-		std::sort(sortedShaders.begin(), sortedShaders.end(),
-			[](const Shader* A, const Shader* B)
-			{
-				return A->originalName < B->originalName;
-			}
-		);
-		if (sortedShaders.size() == 0)
-			continue;
+            ImGui::TableNextRow();
 
-		if (!scope.empty())
-		{
-			std::string scopeLabel = scope.substr(0, scope.length() - 1);
-			if (!ImGui::CollapsingHeader(scopeLabel.c_str()))
-				continue;
+            ImGui::PushID(currentItemIndex);
 
-			ImGui::Indent();
-			ImGui::PushID(scope.c_str());
-		}
+            int columnId = 0;
+            ImGui::TableSetColumnIndex(columnId++);
+            ImGui::TextColored(color, "%s", el.GetTypeStr());
 
-		if (ImGui::BeginTable("ShadersTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit))
-		{
-			for (const Shader* shader : sortedShaders)
-			{
-				const char* name = shader->originalName.c_str();
-				ImGui::PushID(name);
-				ImGui::TableNextRow();
-				ImGui::TableSetColumnIndex(0);
-                if (ImGui::SmallButton("Source"))
+            ImGui::TableSetColumnIndex(columnId++);
+            bool isSelected = selectedItemIndex == currentItemIndex;
+            if (ImGui::Selectable(el.GetFileName(), &isSelected, ImGuiSelectableFlags_SpanAllColumns))
+            {
+                // toggle selection
+                selectedItemIndex = (selectedItemIndex == currentItemIndex) ? -1 : currentItemIndex;
+            }
+
+            bool openSource = ImGui::IsItemActive() && ImGui::IsMouseDoubleClicked(0);
+
+            if (ImGui::BeginPopupContextItem("RightClickAnywhere", ImGuiPopupFlags_MouseButtonRight))
+            {
+                selectedItemIndex = currentItemIndex;
+
+                if (ImGuiMenuItem("Open source", ICON_FA_CIRCLE_ARROW_RIGHT, "double click"))
+                    openSource = true;
+
                 {
-                    std::string fileName = shader->fileName;
-                    if (std::filesystem::path(fileName).is_relative())
-                        fileName = std::filesystem::weakly_canonical(renderGraph.baseDirectory + fileName).string();
-                    ShellExecuteA(NULL, "open", fileName.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+                    ImGuiEnable enable(el.shader);
+                    if (ImGuiMenuItem("Open source after preprocessing (Post)", ICON_FA_CIRCLE_ARROW_RIGHT, 0))
+                    {
+                        std::string fileName = el.shader->destFileName.empty() ? el.shader->fileName : el.shader->destFileName;
+                        if (std::filesystem::path(fileName).is_relative())
+                            fileName = std::filesystem::weakly_canonical(g_interpreter.GetTempDirectory() + "shaders\\" + fileName).string();
+                        ShellExecuteA(NULL, "open", fileName.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+                    }
                 }
-				ImGui::TableSetColumnIndex(1);
-                if (ImGui::SmallButton("Post"))
+                ImGui::Separator();
+
+                // internals, useful for debugging, todo: copy to clipboard
                 {
-                    std::string fileName = shader->destFileName.empty() ? shader->fileName : shader->destFileName;
-                    if (std::filesystem::path(fileName).is_relative())
-                        fileName = std::filesystem::weakly_canonical(g_interpreter.GetTempDirectory() + "shaders\\" + fileName).string();
-                    ShellExecuteA(NULL, "open", fileName.c_str(), NULL, NULL, SW_SHOWDEFAULT);
-                }
-				ImGui::TableSetColumnIndex(2);
-				ImGui::Text(EnumToString(shader->type));
-				ImGui::TableSetColumnIndex(3);
-				ImGui::Text("%s", name);
-				if (ImGui::IsItemHovered())
-					ImGui::SetTooltip("fileName: \"%s\"\n\ndestFileName: \"%s\"",
-						shader->fileName.c_str(),
-						shader->destFileName.c_str());
-
-				ImGui::PopID();
-			}
-
-			for (const auto& el : uniqueShaderFileCopies)
-			{
-				const char* name = el.first.c_str();
-				const FileCopy& fileCopy = *el.second;
-
-				ImGui::PushID(name);
-				ImGui::TableNextRow();
-				ImGui::TableSetColumnIndex(0);
-                if (ImGui::SmallButton("Source"))
-                {
-                    std::string fileName = fileCopy.fileName;
-                    if (std::filesystem::path(fileName).is_relative())
-                        fileName = std::filesystem::weakly_canonical(renderGraph.baseDirectory + fileName).string();
+                    if (el.shader)
+                    {
+                        ImGuiKeyValueString("name (node)", el.shader->name.c_str());
+                        ImGuiKeyValueString("fileName", el.shader->fileName.c_str());
+                        ImGuiKeyValueString("destFileName", el.shader->destFileName.c_str());
+                        ImGuiKeyValueString("entryPoint", el.shader->entryPoint.c_str());
+                    }
+                    else if (el.fileCopy)
+                    {
+                        ImGuiKeyValueString("fileName", el.fileCopy->fileName.c_str());
+                        ImGuiKeyValueString("destFileName", el.fileCopy->destFileName.c_str());
+                    }
                     else
-                        fileName = std::filesystem::weakly_canonical(fileName).string();
-                    ShellExecuteA(NULL, "open", fileName.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+                    {
+                        ImGuiKeyValueString("fileName", el.embededFileName.c_str());
+                    }
                 }
-				ImGui::TableSetColumnIndex(1);
-                if (ImGui::SmallButton("Post"))
-                {
-                    std::string fileName = fileCopy.destFileName.empty() ? fileCopy.fileName : fileCopy.destFileName;
-                    if (std::filesystem::path(fileName).is_relative())
-                        fileName = std::filesystem::weakly_canonical(g_interpreter.GetTempDirectory() + "shaders\\" + fileName).string();
-                    ShellExecuteA(NULL, "open", fileName.c_str(), NULL, NULL, SW_SHOWDEFAULT);
-                }
-				ImGui::TableSetColumnIndex(2);
-				ImGui::Text("FileCopy");
-				ImGui::TableSetColumnIndex(3);
-				ImGui::Text("%s", name);
-				if (ImGui::IsItemHovered())
-					ImGui::SetTooltip("destFileName: \"%s\"", fileCopy.destFileName.empty() ? fileCopy.fileName.c_str() : fileCopy.destFileName.c_str());
 
-				ImGui::PopID();
-			}
+                ImGui::EndPopup();
+            }
 
-			ImGui::EndTable();
-		}
-		if (!scope.empty())
-		{
-			ImGui::PopID();
-			ImGui::Unindent();
-		}
+            ImGui::TableSetColumnIndex(columnId++);
+            ImGui::TextUnformatted(el.GetEntryPoint());
+
+            ImGui::TableSetColumnIndex(columnId++);
+            std::string_view path = el.GetPath();
+            ImGui::TextUnformatted(path.data(), path.data() + path.size());
+
+            if (showScopeColumn)
+            {
+                ImGui::TableSetColumnIndex(columnId++);
+                ImGui::TextUnformatted(el.GetScope());
+            }
+            ImGui::PopID();
+
+            if (openSource)
+            {
+                std::string filePath(el.GetFilePath());
+                if (std::filesystem::path(filePath).is_relative())
+                    filePath = std::filesystem::weakly_canonical(renderGraph.baseDirectory + filePath).string();
+                ShellExecuteA(NULL, "open", filePath.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+            }
+
+            ++currentItemIndex;
+        }
+
+		ImGui::EndTable();
 	}
+    ImGui::EndChild();
 
-	ImGui::Unindent();
 	ImGui::PopID();
 
 	ImGui::End();
@@ -3607,6 +3828,31 @@ void ShowImportedResources()
         ImGui::End();
         return;
     }
+
+    if (ImGui::Button("Reset"))
+    {
+        for (auto& pair : g_interpreter.m_importedResources)
+        {
+            // Convert to the gg user file version
+            std::filesystem::path renderGraphDir = std::filesystem::path(g_renderGraphFileName).remove_filename();
+            GGUserFile_ImportedResource desc = ImportedResourceDesc_To_GGUserFile_ImportedResource(pair.first, pair.second, renderGraphDir);
+
+            // Set the data
+            const RenderGraphNode& nodeBase = g_interpreter.GetRenderGraph().nodes[pair.second.nodeIndex];
+            if (pair.second.isATexture && nodeBase._index == RenderGraphNode::c_index_resourceTexture)
+                desc.texture = nodeBase.resourceTexture.importedResourceSettings;
+            else if (!pair.second.isATexture && nodeBase._index == RenderGraphNode::c_index_resourceBuffer)
+                desc.buffer = nodeBase.resourceBuffer.importedResourceSettings;
+
+            // Convert back to runtime version
+            GigiInterpreterPreviewWindowDX12::ImportedResourceDesc outDesc = GGUserFile_ImportedResource_To_ImportedResourceDesc(desc, renderGraphDir);
+            outDesc.nodeIndex = pair.second.nodeIndex;
+            outDesc.resourceIndex = pair.second.resourceIndex;
+            outDesc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+            pair.second = outDesc;
+        }
+    }
+    ShowToolTip("Reset imported resources to the values specified in the editor.");
 
     // Put the imported resources into alphabetical order
     struct ImportedResourceInfo
@@ -3784,7 +4030,8 @@ void ShowImportedResources()
                 //ShowImageThumbnail(texInfo.m_resourceInitialState, texInfo.m_format, texInfo.m_size, pair.second.nodeIndex, pair.second.resourceIndex, pair.first.c_str(), desc.texture.textureType);
             }
 
-            if (ImGui::Button(importedResourceInfo.originalName.c_str()))
+            std::string buttonLabel = std::string("View \"") + importedResourceInfo.originalName + "\"";
+            if (ImGui::Button(buttonLabel.c_str()))
                 g_resourceView.Buffer(desc.nodeIndex, desc.resourceIndex);
         }
         // Else this is a buffer, not a texture
@@ -3797,12 +4044,29 @@ void ShowImportedResources()
             }
             ShowToolTip("This file is saved and loaded as relative to the .gg file");
 
+            if (ShowGigiEnumDropDown(desc.buffer.loadBufferAs, "Load As", "How to load the data from the file into the buffer"))
+                desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+            ImGui::SameLine();
+
             if (ImGui::Checkbox("CSV Header Row", &desc.buffer.CSVHeaderRow))
                 desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
             ShowToolTip(
                 "If loading a CSV file, check this box if there is a header row. Doing so will skip everything\n"
                 "In the file up to the first newline character."
             );
+
+            if (ShowGigiEnumDropDown(desc.buffer.dataStream, "Data Stream", "Which data to load"))
+                desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+
+            // Material Shader File
+            if (desc.buffer.dataStream == GGUserFile_SceneDataStream::Materials)
+            {
+                if (ImGui_File("Material Shader File", desc.buffer.materialShaderFile, ""))
+                {
+                    desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+                }
+                ShowToolTip("For material data stream buffers, this is the name of the shader file to generate the material function in. Relative to the .gg file");
+            }
 
             const RenderGraphNode_Resource_Buffer& bufferNode = g_interpreter.GetRenderGraph().nodes[desc.nodeIndex].resourceBuffer;
 
@@ -3965,6 +4229,47 @@ void ShowImportedResources()
                 }
             }
 
+            // PLY file
+            {
+                if (ImGui::CollapsingHeader("PLY Settings"))
+                {
+                    if (ImGui::Checkbox("Flatten", &desc.buffer.PLYSettings.flatten))
+                        desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+
+                    if (ImGui_String("Element Name", desc.buffer.PLYSettings.element))
+                        desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+                }
+
+                const PLYCache::PLYData* plyData = g_interpreter.getPLYCache().GetOrFail(desc.buffer.fileName.c_str());
+                if (plyData && ImGui::Button("PLY File Layout"))
+                {
+                    ImGui::OpenPopup("PLY File Layout Popup");
+                }
+
+                if (plyData && ImGui::BeginPopup("PLY File Layout Popup", 0))
+                {
+                    ImGui::Text("Element Groups:");
+
+                    for (const PLYCache::ElementGroup& elementGroup : plyData->elementGroups)
+                    {
+                        ImGui::Text("%s (%u elements)", elementGroup.name.c_str(), elementGroup.count);
+
+                        for (const PLYCache::Property& property : elementGroup.properties)
+                        {
+                            if (property.isList)
+                                ImGui::Text("    %s list %s [%s count]", PLYCache::FieldTypeToString(property.type), property.name.c_str(), PLYCache::FieldTypeToString(property.listSizeType));
+                            else
+                                ImGui::Text("    %s %s", PLYCache::FieldTypeToString(property.type), property.name.c_str());
+                        }
+                    }
+
+                    if (ImGui::Button("OK"))
+                        ImGui::CloseCurrentPopup();
+
+                    ImGui::EndPopup();
+                }
+            }
+
             // Cooperative Vector
             if (g_agilitySDKChoice == AgilitySDKChoice::Preview)
             {
@@ -4009,26 +4314,8 @@ void ShowImportedResources()
                 ImGui::Unindent();
             }
 
-            // Mesh Details
-            {
-                bool exists = false;
-                RuntimeTypes::RenderGraphNode_Resource_Buffer& runtimeData = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Buffer(importedResourceInfo.originalName.c_str(), exists);
-                if (exists)
-                {
-                    if (runtimeData.materials.size() > 0)
-                    {
-                        if (ImGui::Button("Mesh Info"))
-                        {
-                            g_meshInfoOpenPopup = true;
-                            g_meshInfoName = importedResourceInfo.originalName;
-                        }
-
-                        ImGui::SameLine();
-                    }
-                }
-            }
-
-            if (ImGui::Button(importedResourceInfo.originalName.c_str()))
+            std::string buttonLabel = std::string("View \"") + importedResourceInfo.originalName + "\"";
+            if (ImGui::Button(buttonLabel.c_str()))
                 g_resourceView.Buffer(desc.nodeIndex, desc.resourceIndex);
         }
 
@@ -4040,62 +4327,6 @@ void ShowImportedResources()
 
 void ShowImGuiWindows()
 {
-    if (g_meshInfoOpenPopup)
-    {
-        ImGui::OpenPopup("Mesh Info Popup");
-        g_meshInfoOpenPopup = false;
-    }
-
-    if (ImGui::BeginPopup("Mesh Info Popup", ImGuiWindowFlags_AlwaysAutoResize))
-    {
-        bool exists = false;
-        RuntimeTypes::RenderGraphNode_Resource_Buffer& runtimeData = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Buffer(g_meshInfoName.c_str(), exists);
-        if (exists)
-        {
-            ImGui::Text("%s", g_meshInfoName.c_str());
-
-            ImGui::Text("Materials: %i", (int)runtimeData.materials.size());
-            if (ImGui::BeginTable("Materials", 2, ImGuiTableFlags_Borders))
-            {
-                for (size_t i = 0; i < runtimeData.materials.size(); ++i)
-                {
-                    const auto& materialInfo = runtimeData.materials[i];
-
-                    if (!materialInfo.used)
-                        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 128));
-
-                    ImGui::TableNextColumn();
-                    ImGui::Text("%i", (int)i);
-                    ImGui::TableNextColumn();
-                    ImGui::Text("%s", materialInfo.name.c_str());
-
-                    if (!materialInfo.used)
-                        ImGui::PopStyleColor();
-                }
-                ImGui::EndTable();
-            }
-        }
-        if (ImGui::Button("Copy"))
-        {
-            std::ostringstream text;
-            for (size_t i = 0; i < runtimeData.materials.size(); ++i)
-            {
-                const auto& materialInfo = runtimeData.materials[i];
-                text << i << " " << materialInfo.name;
-                if (!materialInfo.used)
-                    text << " (unused)";
-                text << "\n";
-
-            }
-            std::string textStr = text.str();
-            SetClipboardDataEx(CF_TEXT, (void*)textStr.c_str(), (DWORD)textStr.length() + 1);
-        }
-        //if (ImGui::Button("OK"))
-            //ImGui::CloseCurrentPopup();
-
-        ImGui::EndPopup();
-    }
-
     if (g_showViewerSettings)
     {
         if (ImGui::Begin("Viewer Settings", &g_showViewerSettings, 0))
@@ -4163,13 +4394,37 @@ void ShowImGuiWindows()
             ShowToolTip("Experimental: This allows to double click shader errors with an attached debugger (see Debug output in VisualStudio)");
 
             if (changed)
-            {
-                std::filesystem::path dir = GetLocalAppDataPath();
-                std::filesystem::create_directories(dir);
-                WriteToJSONFile(g_viewerConfig, (dir / "ViewerConfig.json").string().c_str());
-            }
+                SaveViewerConfig();
         }
 
+        ImGui::End();
+    }
+
+    if (g_showTransitionLog)
+    {
+        if (ImGui::Begin("Transitions", &g_showTransitionLog, 0))
+        {
+            static bool s_requests = false;
+            static bool s_transitions = true;
+
+            static const ImVec4 colorRequest = ImVec4(1.0f, 1.0f, 0.0f, 1.0f);
+            static const ImVec4 colorTransition = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
+
+            ImGui::Checkbox("Requests", &s_requests);
+            ImGui::SameLine();
+            ImGui::Checkbox("Transitions", &s_transitions);
+
+            for (const TransitionLogEntry& entry : g_transitionLog)
+            {
+                if (!s_requests && entry.actualTransition == false)
+                    continue;
+
+                if (!s_transitions && entry.actualTransition == true)
+                    continue;
+
+                ImGui::TextColored(entry.actualTransition ? colorTransition : colorRequest, "%s", entry.message.c_str());
+            }
+        }
         ImGui::End();
     }
 
@@ -5933,6 +6188,8 @@ void ShowResourceView()
     g_resourceViewImageClipMin = ImVec2{ 0.0f, 0.0f };
     g_resourceViewImageClipMax = ImVec2{ 0.0f, 0.0f };
 
+    g_resourceView.Update(g_interpreter);
+
     // See if we have a texture selected, so we can turn off mouse wheel scroll if so, since that contols zoom.
     bool textureSelected = false;
     const RenderGraph& renderGraph = g_interpreter.GetRenderGraph();
@@ -7070,6 +7327,20 @@ void ShowResourceView()
     ImGui::End();
 }
 
+char* BytesToString(size_t bytes)
+{
+    static char buffer[1024];
+
+    if (bytes < 4096)
+        sprintf_s(buffer, "%zu B", bytes);
+    else if (bytes < 1024 * 1024)
+        sprintf_s(buffer, "%0.2f KB", float(bytes) / 1024.0f);
+    else
+        sprintf_s(buffer, "%0.2f MB", float(bytes) / (1024.0f * 1024.0f));
+
+    return buffer;
+}
+
 void ShowProfilerWindow()
 {
     g_interpreter.m_enableProfiling = g_forceEnableProfiling;
@@ -7251,6 +7522,153 @@ void ShowProfilerWindow()
         }
     }
 
+    static bool s_showImportedResources = true;
+    ImGui::Checkbox("Show Imported Resources", &s_showImportedResources);
+    ShowToolTip("Show resources which are imported from the outside, or are loaded from disk.");
+
+    static bool s_showInternalResources = true;
+    ImGui::SameLine();
+    ImGui::Checkbox("Show Internal Resources", &s_showInternalResources);
+    ShowToolTip("Show resources that are allocated and managed by the technique internally.");
+
+    if (ImGui::BeginTable("Memory", 2,
+        ImGuiTableFlags_Resizable |
+        ImGuiTableFlags_SizingFixedFit |
+        ImGuiTableFlags_BordersOuter |
+        ImGuiTableFlags_Reorderable |
+        ImGuiTableFlags_Sortable |
+        ImGuiTableFlags_RowBg))
+    {
+        struct MemoryEntry
+        {
+            std::string label;
+            std::string comment;
+            size_t bytes;
+        };
+        std::vector<MemoryEntry> tableData;
+
+        size_t totalBytes = 0;
+        for (const RenderGraphNode& nodeBase : g_interpreter.GetRenderGraph().nodes)
+        {
+            if (!GetNodeIsResourceNode(nodeBase))
+                continue;
+
+            MemoryEntry newEntry;
+
+            ExecuteOnNode(nodeBase,
+                [&newEntry](const auto& node)
+                {
+                    newEntry.label = node.c_shorterTypeName + ": " + node.name;
+                    newEntry.comment = node.comment;
+                }
+            );
+
+            bool isImported = false;
+
+            size_t bytes = 0;
+            switch (nodeBase._index)
+            {
+                case RenderGraphNode::c_index_resourceBuffer:
+                {
+                    bool exists = false;
+                    const RuntimeTypes::RenderGraphNode_Resource_Buffer& info = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Buffer(nodeBase.resourceBuffer.name.c_str(), exists);
+                    if (exists && info.m_resource)
+                    {
+                        D3D12_RESOURCE_DESC desc = info.m_resource->GetDesc();
+                        D3D12_RESOURCE_ALLOCATION_INFO allocInfo = g_pd3dDevice->GetResourceAllocationInfo(0, 1, &desc);
+                        bytes = allocInfo.SizeInBytes;
+                    }
+                    isImported = nodeBase.resourceBuffer.visibility == ResourceVisibility::Imported;
+                    break;
+                }
+                case RenderGraphNode::c_index_resourceTexture:
+                {
+                    bool exists = false;
+                    const RuntimeTypes::RenderGraphNode_Resource_Texture& info = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_Texture(nodeBase.resourceTexture.name.c_str(), exists);
+                    if (exists && info.m_resource)
+                    {
+                        D3D12_RESOURCE_DESC desc = info.m_resource->GetDesc();
+                        D3D12_RESOURCE_ALLOCATION_INFO allocInfo = g_pd3dDevice->GetResourceAllocationInfo(0, 1, &desc);
+                        bytes = allocInfo.SizeInBytes;
+                    }
+                    isImported = (nodeBase.resourceTexture.visibility == ResourceVisibility::Imported || !nodeBase.resourceTexture.loadFileName.empty());
+                    break;
+                }
+                case RenderGraphNode::c_index_resourceShaderConstants:
+                {
+                    bool exists = false;
+                    const RuntimeTypes::RenderGraphNode_Resource_ShaderConstants& info = g_interpreter.GetRuntimeNodeData_RenderGraphNode_Resource_ShaderConstants(nodeBase.resourceShaderConstants.name.c_str(), exists);
+                    if (exists)
+                        bytes = info.m_cpuData.size();
+                    isImported = false;
+                    break;
+                }
+            }
+            newEntry.bytes = bytes;
+
+            if (isImported && !s_showImportedResources)
+                continue;
+            else if (!isImported && !s_showInternalResources)
+                continue;
+
+            tableData.push_back(newEntry);
+            totalBytes += newEntry.bytes;
+        }
+
+        ImGui::TableSetupColumn("Resource", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableHeadersRow();
+
+        // Sort the data if we should
+        {
+            ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs();
+            if (sortSpecs && sortSpecs->SpecsCount > 0 && !tableData.empty())
+            {
+                std::sort(tableData.begin(), tableData.end(),
+                    [sortSpecs](const MemoryEntry& a, const MemoryEntry& b)
+                    {
+                        const ImGuiTableColumnSortSpecs* sortSpec = &sortSpecs->Specs[0];
+
+                        const MemoryEntry* pa = &a;
+                        const MemoryEntry* pb = &b;
+
+                        if (sortSpec->SortDirection != ImGuiSortDirection_Ascending)
+                            std::swap(pa, pb);
+
+                        switch (sortSpec->ColumnIndex)
+                        {
+                            case 0: return _stricmp(pa->label.c_str(), pb->label.c_str()) < 0;
+                            case 1: return pa->bytes < pb->bytes;
+                        }
+
+                        return pa < pb;
+                    }
+                );
+            }
+        }
+
+        for (const MemoryEntry& entry : tableData)
+        {
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+
+            ImGui::TextUnformatted(entry.label.c_str());
+            ShowToolTip(entry.comment.c_str());
+
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(BytesToString(entry.bytes));
+        }
+
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted("Total");
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(BytesToString(totalBytes));
+
+        ImGui::EndTable();
+    }
+
     ImGui::End();
 }
 
@@ -7269,10 +7687,13 @@ void ShowRenderGraphWindow()
     ImGui::TextUnformatted("Show:");
     ImGui::SameLine();
     ImGui::Checkbox("Resources", &g_showResourceNodes);
+    ShowToolTip("Show resource nodes");
     ImGui::SameLine();
-    ImGui::Checkbox("NonWrites", &g_showNonWrites);
+    ImGui::Checkbox("Read Only", &g_showNonWrites);
+    ShowToolTip("Show read only resource access");
     ImGui::SameLine();
     ImGui::Checkbox("hideInViewer", &g_showEvenHidden);
+    ShowToolTip("Show nodes marked as hidden in the viewer");
     ImGui::PopStyleVar();
 
     // loop through all the nodes in flattened render graph order
@@ -7280,18 +7701,9 @@ void ShowRenderGraphWindow()
     for (int nodeIndex: renderGraph.flattenedNodeList)
     {
         // skip resource nodes if we should
-        if (!g_showResourceNodes)
-        {
-            switch (renderGraph.nodes[nodeIndex]._index)
-            {
-                case RenderGraphNode::c_index_resourceBuffer:
-                case RenderGraphNode::c_index_resourceTexture:
-                case RenderGraphNode::c_index_resourceShaderConstants:
-                {
-                    continue;
-                }
-            }
-        }
+        bool isResourceNode = GetNodeIsResourceNode(renderGraph.nodes[nodeIndex]);
+        if (!g_showResourceNodes && isResourceNode)
+            continue;
 
         // Get information from the node and node runtime data
         std::string nodeTypeName;
@@ -7335,7 +7747,7 @@ void ShowRenderGraphWindow()
                 ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.5f, 0.5f, 0.5f, 0.5f));
 
             char nodeLabel[512];
-            sprintf_s(nodeLabel, "%s: %s%s", nodeTypeName.c_str(), nodeName.c_str(), 
+            sprintf_s(nodeLabel, "%s: \"%s\"%s", nodeTypeName.c_str(), nodeName.c_str(), 
                 hideInViewer ? " (hideInViewer)" : "");
             bool collapsingHeaderOpen = ImGui::CollapsingHeader(nodeLabel);
 
@@ -7364,7 +7776,7 @@ void ShowRenderGraphWindow()
             {
                 textureIndex++;
 
-                if (!g_showNonWrites && !viewableResource.m_isResultOfWrite)
+                if (!g_showNonWrites && !viewableResource.m_isResultOfWrite && !isResourceNode)
                     continue;
 
                 if (viewableResource.m_hideFromUI || viewableResource.m_displayName.empty())
@@ -7946,6 +8358,28 @@ public:
         Log(LogLevel::Info, "Python triggered pix capture saved to %s (%i frames)", (std::filesystem::path(currentDirectory) / fileName).string().c_str(), frameCount);
     }
 
+    void GetImportedBufferBounds(const char* bufferName, float& minx, float& miny, float& minz, float& maxx, float& maxy, float& maxz) override final
+    {
+        if (g_interpreter.m_importedResources.count(bufferName) == 0)
+        {
+            Log(LogLevel::Error, "Python: GetImportedBufferBounds could not find imported buffer %s", bufferName);
+            return;
+        }
+        GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc = g_interpreter.m_importedResources[bufferName];
+        if (desc.isATexture)
+        {
+            Log(LogLevel::Error, "Python: GetImportedBufferBounds called for %s which is not a buffer", bufferName);
+            return;
+        }
+
+        minx = desc.buffer.boundsMin[0];
+        miny = desc.buffer.boundsMin[1];
+        minz = desc.buffer.boundsMin[2];
+        maxx = desc.buffer.boundsMax[0];
+        maxy = desc.buffer.boundsMax[1];
+        maxz = desc.buffer.boundsMax[2];
+    }
+
     void SetImportedBufferCSVHeaderRow(const char* bufferName, bool CSVHeaderRow) override final
     {
         if (g_interpreter.m_importedResources.count(bufferName) == 0)
@@ -8003,6 +8437,31 @@ public:
             desc.buffer.fileName = (renderGraphDir / fileName).string();
         else
             desc.buffer.fileName = fileName;
+
+        desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+    }
+
+    void SetImportedBufferMaterialShaderFile(const char* bufferName, const char* fileName) override final
+    {
+        if (g_interpreter.m_importedResources.count(bufferName) == 0)
+        {
+            Log(LogLevel::Error, "Python: SetImportedBufferMaterialShaderFile could not find imported buffer %s", bufferName);
+            return;
+        }
+
+        GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc = g_interpreter.m_importedResources[bufferName];
+        if (desc.isATexture)
+        {
+            Log(LogLevel::Error, "Python: SetImportedBufferMaterialShaderFile called for %s which is not a buffer", bufferName);
+            return;
+        }
+
+        std::filesystem::path renderGraphDir = std::filesystem::path(g_renderGraphFileName).remove_filename();
+
+        if (std::filesystem::path(fileName).is_relative())
+            desc.buffer.materialShaderFile = (renderGraphDir / fileName).string();
+        else
+            desc.buffer.materialShaderFile = fileName;
 
         desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
     }
@@ -8188,6 +8647,23 @@ public:
         desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
     }
 
+    void SetImportedBufferDataStream(const char* bufferName, int index)
+    {
+        if (g_interpreter.m_importedResources.count(bufferName) == 0)
+        {
+            Log(LogLevel::Error, "Python: SetImportedBufferDataStream could not find imported buffer %s", bufferName);
+            return;
+        }
+        GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc = g_interpreter.m_importedResources[bufferName];
+        if (desc.isATexture)
+        {
+            Log(LogLevel::Error, "Python: SetImportedBufferDataStream called for %s which is not a buffer", bufferName);
+            return;
+        }
+        desc.buffer.dataStream = (GGUserFile_SceneDataStream)index;
+        desc.state = GigiInterpreterPreviewWindowDX12::ImportedResourceState::dirty;
+    }
+
     void SetImportedTextureBinarySize(const char* textureName, int x, int y, int z) override final
     {
         if (g_interpreter.m_importedResources.count(textureName) == 0)
@@ -8260,6 +8736,21 @@ public:
     void SetCameraFlySpeed(float speed) override final
     {
         g_systemVariables.camera.flySpeed = speed;
+    }
+
+    void SetProjMtxTextureName(const char* name)
+    {
+        g_systemVariables.ProjMtx_textureName = name;
+    }
+
+    void SetCameraReverseZInfiniteDepth(bool reverseZInfiniteDepth)
+    {
+        g_systemVariables.camera.reverseZInfiniteDepth = reverseZInfiniteDepth;
+    }
+
+    virtual void SetCameraJitterLength(int jitterLength)
+    {
+        g_systemVariables.camera.jitterLength = jitterLength;
     }
 
     void GetCameraPos(float& X, float& Y, float& Z) override final
@@ -8340,31 +8831,12 @@ public:
                         if (nodeIndex == -1)
                             continue;
 
-                        const RenderGraphNode& nodeBase = g_interpreter.GetRenderGraph().nodes[nodeIndex];
-                        switch (nodeBase._index)
-                        {
-                            case RenderGraphNode::c_index_resourceBuffer:
-                            {
-                                const RenderGraphNode_Resource_Buffer& node = nodeBase.resourceBuffer;
-                                g_resourceView.Buffer(nodeIndex, viewableResourceIndex);
-                                break;
-                            }
-                            case RenderGraphNode::c_index_resourceTexture:
-                            {
-                                const RenderGraphNode_Resource_Texture& node = nodeBase.resourceTexture;
-                                RuntimeTypes::ViewableResource::Type type = RuntimeTypes::ViewableResource::Type::Texture2D;
-                                switch (node.dimension)
-                                {
-                                    case TextureDimensionType::Texture2D: type = RuntimeTypes::ViewableResource::Type::Texture2D; break;
-                                    case TextureDimensionType::Texture2DArray: type = RuntimeTypes::ViewableResource::Type::Texture2DArray; break;
-                                    case TextureDimensionType::Texture3D: type = RuntimeTypes::ViewableResource::Type::Texture3D; break;
-                                    case TextureDimensionType::TextureCube: type = RuntimeTypes::ViewableResource::Type::TextureCube; break;
-                                    case TextureDimensionType::Texture2DMS: type = RuntimeTypes::ViewableResource::Type::Texture2DMS; break;
-                                }
-                                g_resourceView.Texture(nodeIndex, viewableResourceIndex, type);
-                                break;
-                            }
-                        }
+                        if (viewableResource.m_type == RuntimeTypes::ViewableResource::Type::Buffer)
+                            g_resourceView.Buffer(nodeIndex, resourceName);
+                        else if(viewableResource.m_type == RuntimeTypes::ViewableResource::Type::ConstantBuffer)
+                            g_resourceView.ConstantBuffer(nodeIndex, resourceName);
+                        else
+                            g_resourceView.Texture(nodeIndex, resourceName, viewableResource.m_type);
                     }
                 }
             }
@@ -8410,12 +8882,15 @@ public:
         const RenderGraph& renderGraph = g_interpreter.GetRenderGraph();
         for (const Enum& e : renderGraph.enums)
         {
-            for (int index = 0; index < (int)e.items.size(); ++index)
+            if (!_stricmp(e.name.c_str(), enumName))
             {
-                if (!_stricmp(e.items[index].label.c_str(), enumLabel))
-                    return index;
+                for (int index = 0; index < (int)e.items.size(); ++index)
+                {
+                    if (!_stricmp(e.items[index].label.c_str(), enumLabel))
+                        return index;
+                }
+                return -2;
             }
-            return -2;
         }
         return -1;
     }
@@ -8425,10 +8900,13 @@ public:
         const RenderGraph& renderGraph = g_interpreter.GetRenderGraph();
         for (const Enum& e : renderGraph.enums)
         {
-            if (value >= 0 && value < e.items.size())
-                return e.items[value].label;
+            if (!_stricmp(e.name.c_str(), enumName))
+            {
+                if (value >= 0 && value < e.items.size())
+                    return e.items[value].label;
 
-            return "";
+                return "";
+            }
         }
         return "";
     }
@@ -8461,6 +8939,38 @@ public:
     std::string GetScriptLocation() override final
     {
         return m_scriptLocation;
+    }
+
+    void SetWindowSize(int width, int height) override final
+    {
+        if (g_hwnd)
+        {
+            SetWindowPos(g_hwnd, NULL, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    void MinimizeWindow() override final
+    {
+        if (g_hwnd)
+        {
+            ShowWindow(g_hwnd, SW_MINIMIZE);
+        }
+    }
+
+    void MaximizeWindow() override final
+    {
+        if (g_hwnd)
+        {
+            ShowWindow(g_hwnd, SW_MAXIMIZE);
+        }
+    }
+
+    void RestoreWindow() override final
+    {
+        if (g_hwnd)
+        {
+            ShowWindow(g_hwnd, SW_RESTORE);
+        }
     }
 
     #define MAKE_GETTER_SETTER_BOOL(FUNC, FIELD) \
@@ -8505,6 +9015,8 @@ public:
     MAKE_GETTER_SETTER_BOOL(AMDFrameGen_allowAsyncWorkloads, g_AMDFrameInterpolation.allowAsyncWorkloads);
     MAKE_GETTER_SETTER_BOOL(AMDFrameGen_onlyPresentGenerated, g_AMDFrameInterpolation.onlyPresentGenerated);
     MAKE_GETTER_SETTER_BOOL(AMDFrameGen_constrainToRectangle, g_AMDFrameInterpolation.constrainToRectangle);
+    MAKE_GETTER_SETTER_STRING(AMDFrameGen_uiTexture, g_AMDFrameInterpolation.uiTexture);
+    MAKE_GETTER_SETTER_STRING(AMDFrameGen_hudlessTexture, g_AMDFrameInterpolation.hudlessTexture);
 
     #undef MAKE_GETTER_SETTER_BOOL
     #undef MAKE_GETTER_SETTER_UNSIGNED_INT
@@ -8861,6 +9373,7 @@ void RenderFrame(bool forceExecute)
     g_interpreter.Tick();
     if (g_executeTechnique || forceExecute)
     {
+        g_transitionLog.clear();
         g_interpreter.UploadDataToBuffer(g_pd3dCommandList, g_systemVariables.KeyState_bufferName.c_str(), g_keyStates);
         g_interpreter.Execute(g_pd3dCommandList);
         g_techniqueFrameIndex++;
@@ -8870,6 +9383,7 @@ void RenderFrame(bool forceExecute)
         Audio::PostRender(g_Audio, g_interpreter, g_pd3dCommandList, NUM_FRAMES_IN_FLIGHT, !(g_executeTechnique || forceExecute));
 
     // Frame interpolation
+    if (g_executeTechnique || forceExecute)
     {
         POINT upperLeft = { 0, 0 };
         ClientToScreen(g_hwnd, &upperLeft);
@@ -8939,9 +9453,21 @@ void RenderFrame(bool forceExecute)
     TryEndRenderDocCapture();
 }
 
+static void TransitionLog(bool actualTransition, const char* format, ...)
+{
+    char buffer[4096];
+    va_list args;
+    va_start(args, format);
+    vsprintf_s(buffer, format, args);
+    va_end(args);
+    g_transitionLog.push_back({actualTransition, buffer});
+}
+
 // Main code
 int main(int argc, char** argv)
 {
+    bool oleInitialized = false;
+
     // Load recent files
     g_recentFiles.LoadAllEntries();
     g_recentPythonScripts.LoadAllEntries();
@@ -9103,6 +9629,8 @@ int main(int argc, char** argv)
         }
     }
 
+    g_interpreter.GetTransitionsNonConst().SetTransitionLog(TransitionLog);
+
     if (g_pixCaptureEnabled)
     {
         PIXLoadLatestWinPixGpuCapturerLibrary();
@@ -9152,8 +9680,13 @@ int main(int argc, char** argv)
 	}
 
     g_hwnd = ::CreateWindowW(wc.lpszClassName, L"Gigi Viewer - DX12 (Gigi v" GIGI_VERSION() ")", WS_OVERLAPPEDWINDOW, x, y, width, height, NULL, NULL, wc.hInstance, NULL);
-    DragAcceptFiles(g_hwnd, true);
 
+    {
+        g_windowPersist.SaveState(g_hwnd);
+        g_windowPersist.setFromString(g_viewerConfig.windowPersist.c_str());
+        g_fullscreen = g_windowPersist.fullscreen;
+        g_windowPersist.ApplyState(g_hwnd);
+    }
     g_interpreter.SetLogFn(&Log);
 	Log(LogLevel::Info, "Gigi Viewer " GIGI_VERSION_WITH_BUILD_NUMBER() " DX12 " BUILD_FLAVOR);
 
@@ -9163,6 +9696,18 @@ int main(int argc, char** argv)
         CleanupDeviceD3D();
         ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 1;
+    }
+
+    oleInitialized = SUCCEEDED(OleInitialize(nullptr));
+    if (oleInitialized)
+    {
+        g_fileDropTarget = new FileDropTarget();
+        HRESULT registerDropResult = RegisterDragDrop(g_hwnd, g_fileDropTarget);
+        if (FAILED(registerDropResult))
+        {
+            g_fileDropTarget->Release();
+            g_fileDropTarget = nullptr;
+        }
     }
 
     // Initialize audio
@@ -9175,7 +9720,8 @@ int main(int argc, char** argv)
         WebCam::Init();
 
     // Show the window
-    ::ShowWindow(g_hwnd, SW_SHOWDEFAULT);
+//    ::ShowWindow(g_hwnd, SW_SHOWDEFAULT);
+    ::ShowWindow(g_hwnd, SW_SHOW);
     ::UpdateWindow(g_hwnd);
 
     // Setup Dear ImGui context
@@ -9192,17 +9738,17 @@ int main(int argc, char** argv)
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();
 
+    ImGuiStyle& style = ImGui::GetStyle();
+
     // adjustment to make log scroll revision more recognizable
-    {
-        ImGuiStyle* style = &ImGui::GetStyle();
-        ImVec4* colors = style->Colors;
-        colors[ImGuiCol_ChildBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.50f);
-    }
+    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.50f);
+
+    // make shader table alternative lines more faints
+    style.Colors[ImGuiCol_TableRowBgAlt].w = 4 / 255.0f;
 
     //ImGui::StyleColorsLight();
 
     // When viewports are enabled we tweak WindowRounding/WindowBg so platform windows can look identical to regular ones.
-    ImGuiStyle& style = ImGui::GetStyle();
     if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
     {
         style.WindowRounding = 0.0f;
@@ -9272,7 +9818,8 @@ int main(int argc, char** argv)
         // Font Awesome 4 (before it was commercialized), more useful icons
         const char* fontName = "external/FontAwesome/fontawesome-webfont.ttf";
 
-        io.Fonts->AddFontFromFileTTF(fontName, icons_config.GlyphMinAdvanceX, &icons_config, icons_ranges);
+        std::filesystem::path fontFile = GetExePath() / fontName;
+        io.Fonts->AddFontFromFileTTF(fontFile.string().c_str(), icons_config.GlyphMinAdvanceX, &icons_config, icons_ranges);
     }
 
     // just to have something in the log making it clear where the content is located
@@ -9384,7 +9931,7 @@ int main(int argc, char** argv)
             else if (ImGui::IsKeyReleased(ImGui::GetKeyIndex(ImGuiKey_F)))
             {
                 g_fullscreen = !g_fullscreen;
-                SetFullscreenMode(g_fullscreen);
+                SetFullscreenMode();
             }
         }
 
@@ -9463,6 +10010,14 @@ int main(int argc, char** argv)
     ImGui::DestroyContext();
 
     CleanupDeviceD3D();
+
+    if (g_fileDropTarget)
+    {
+        RevokeDragDrop(g_hwnd);
+        g_fileDropTarget->Release();
+        g_fileDropTarget = nullptr;
+    }
+
     ::DestroyWindow(g_hwnd);
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
 
@@ -9477,6 +10032,9 @@ int main(int argc, char** argv)
     {
         FreeLibrary(g_renderDocModule);
     }
+
+    if (oleInitialized)
+        OleUninitialize();
 
     return mainRet;
 }
@@ -9569,8 +10127,9 @@ bool CreateDeviceD3D(HWND hWnd)
 
     // Create the factory as debug if possible
     IDXGIFactory6* dxgiFactory = NULL;
-    if (FAILED(CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, IID_PPV_ARGS(&dxgiFactory))) &&
-        FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgiFactory))))
+//    if (FAILED(CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, IID_PPV_ARGS(&dxgiFactory))) &&
+//        FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgiFactory))))
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgiFactory))))
     {
         return false;
     }
@@ -9716,6 +10275,7 @@ bool CreateDeviceD3D(HWND hWnd)
         desc.NodeMask = 1;
         if (g_pd3dDevice->CreateCommandQueue(&desc, IID_PPV_ARGS(&g_pd3dCommandQueue)) != S_OK)
             return false;
+        g_pd3dCommandQueue->SetName(L"Gigi Command Queue");
     }
 
     for (UINT i = 0; i < NUM_FRAMES_IN_FLIGHT; i++)
@@ -9873,14 +10433,15 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
     switch (msg)
     {
-    case WM_DROPFILES:
-    {
-        unsigned int dropFileNameLen = DragQueryFileA((HDROP)wParam, 0, nullptr, 0);
-        std::vector<char> dropFileName(dropFileNameLen + 1);
-        unsigned int ret = DragQueryFileA((HDROP)wParam, 0, dropFileName.data(), (UINT)dropFileName.size());
-        LoadGGFile(dropFileName.data(), false, true);
-        return 0;
-    }
+    case WM_GETMINMAXINFO:
+        {
+            LPMINMAXINFO lpMMI = (LPMINMAXINFO)lParam;
+
+            // Set smallest size the user can resize the window to
+            lpMMI->ptMinTrackSize.x = 300;
+            lpMMI->ptMinTrackSize.y = 200;
+        }
+        break;
     case WM_SIZE:
         if (g_pd3dDevice != NULL && wParam != SIZE_MINIMIZED)
         {
@@ -9895,7 +10456,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         break;
     case WM_DESTROY:
-        ::PostQuitMessage(0);
+        AppQuit();
         return 0;
     }
     return ::DefWindowProcW(hWnd, msg, wParam, lParam);

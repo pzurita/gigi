@@ -18,6 +18,402 @@
 #include <DirectXMathMatrix.inl>
 // clang-format on
 
+static std::vector<unsigned char> MakeDefaultStruct(const Struct& structDesc)
+{
+    std::vector<unsigned char> ret(structDesc.sizeInBytes, 0);
+
+    size_t offset = 0;
+    for (const StructField& field : structDesc.fields)
+    {
+        DataFieldTypeInfoStruct fieldTypeInfo = DataFieldTypeInfo(field.type);
+        switch (fieldTypeInfo.componentType)
+        {
+            case DataFieldComponentType::_int:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (int*)&ret[offset]);
+                break;
+            }
+            case DataFieldComponentType::_uint16_t:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (uint16_t*)&ret[offset]);
+                break;
+            }
+            case DataFieldComponentType::_uint32_t:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (uint32_t*)&ret[offset]);
+                break;
+            }
+            case DataFieldComponentType::_int64_t:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (int64_t*)&ret[offset]);
+                break;
+            }
+            case DataFieldComponentType::_uint64_t:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (uint64_t*)&ret[offset]);
+                break;
+            }
+            case DataFieldComponentType::_float:
+            {
+                SetFromString(field.dflt.c_str(), fieldTypeInfo.componentCount, (float*)&ret[offset]);
+                break;
+            }
+            default:
+            {
+                GigiAssert(false, "Unhandled component type in " __FUNCTION__);
+                break;
+            }
+        }
+        offset += field.sizeInBytes;
+    }
+
+    return ret;
+}
+
+static std::string MakeDefaultMaterial(const Struct& structDesc, const char* indent)
+{
+    std::ostringstream out;
+
+    // zero initialize the struct
+    out <<
+        indent << "Struct_" << structDesc.name << " ret = (Struct_" << structDesc.name << ")0;\n"
+        ;
+
+    // set each field to the default value
+    for (const StructField& field : structDesc.fields)
+        out << indent << "ret." << field.name << " = " << DataFieldTypeToShaderType(field.type) << "(" << field.dflt << ");\n";
+
+    return out.str();
+}
+
+static void WriteDummyMaterialShaderFile(const RenderGraph& renderGraph, const RenderGraphNode_Resource_Buffer& node, const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, LogFn& logFn)
+{
+    if (desc.buffer.dataStream != GGUserFile_SceneDataStream::Materials || desc.buffer.materialShaderFile.empty())
+        return;
+
+    if (desc.buffer.structIndex < 0)
+    {
+        logFn(LogLevel::Error, "Node \"%s\" doesn't use a struct, but it is required\n", node.name.c_str());
+        return;
+    }
+
+    const Struct& structDesc = renderGraph.structs[desc.buffer.structIndex];
+
+    std::ostringstream out;
+
+    out <<
+        "Struct_" << structDesc.name << " Material_" << node.name << "(StructuredBuffer<Struct_" << structDesc.name << "> MaterialsBuffer, int materialID, float2 uv0, float2 uv1, float2 uv2, float2 uv3, out float3 normal, out float occlusion,\n"
+        "    float2 uv0ddx = float2(0.0f, 0.0f), float2 uv0ddy = float2(0.0f, 0.0f), float2 uv1ddx = float2(0.0f, 0.0f), float2 uv1ddy = float2(0.0f, 0.0f),\n"
+        "    float2 uv2ddx = float2(0.0f, 0.0f), float2 uv2ddy = float2(0.0f, 0.0f), float2 uv3ddx = float2(0.0f, 0.0f), float2 uv3ddy = float2(0.0f, 0.0f))\n"
+        "{\n"
+        << MakeDefaultMaterial(structDesc, "    ") <<
+        "\n"
+        "    normal = float3(0.0f, 0.0f, 1.0f);\n"
+        "    occlusion = 1.0f;\n"
+        "    return ret;\n"
+        "}\n"
+        ;
+
+    out <<
+        "Struct_" << structDesc.name << " Material_" << node.name << "_Level(StructuredBuffer<Struct_" << structDesc.name << "> MaterialsBuffer, int materialID, float2 uv0, float2 uv1, float2 uv2, float2 uv3, out float3 normal, out float occlusion,\n"
+        "    int lelevl = 0)\n"
+        "{\n"
+        << MakeDefaultMaterial(structDesc, "    ") <<
+        "\n"
+        "    normal = float3(0.0f, 0.0f, 1.0f);\n"
+        "    occlusion = 1.0f;\n"
+        "    return ret;\n"
+        "}\n"
+        ;
+
+    // Only write the file if it doesn't exist
+    std::string filePath(desc.buffer.materialShaderFile);
+    if (std::filesystem::path(filePath).is_relative())
+        filePath = std::filesystem::weakly_canonical(renderGraph.baseDirectory + desc.buffer.materialShaderFile).string();
+    if(!FileExists(filePath))
+        WriteFileIfDifferent(filePath, out.str());
+}
+
+static void WriteMaterialShaderFile(const RenderGraph& renderGraph, const RenderGraphNode_Resource_Buffer& node, const SceneData& sceneData, const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, LogFn& logFn)
+{
+    if (desc.buffer.dataStream != GGUserFile_SceneDataStream::Materials || desc.buffer.materialShaderFile.empty())
+        return;
+
+    if (desc.buffer.structIndex < 0)
+    {
+        logFn(LogLevel::Error, "Node \"%s\" doesn't use a struct, but it is required\n", node.name.c_str());
+        return;
+    }
+
+    const Struct& structDesc = renderGraph.structs[desc.buffer.structIndex];
+
+    std::ostringstream out1, out2;
+
+    // Declare the gradient function
+    out1 <<
+        "Struct_" << structDesc.name << " Material_" << node.name << "(StructuredBuffer<Struct_" << structDesc.name << "> MaterialsBuffer, int materialID, float2 uv0, float2 uv1, float2 uv2, float2 uv3, out float3 normal, out float occlusion,\n"
+        "    float2 uv0ddx = float2(0.0f, 0.0f), float2 uv0ddy = float2(0.0f, 0.0f), float2 uv1ddx = float2(0.0f, 0.0f), float2 uv1ddy = float2(0.0f, 0.0f),\n"
+        "    float2 uv2ddx = float2(0.0f, 0.0f), float2 uv2ddy = float2(0.0f, 0.0f), float2 uv3ddx = float2(0.0f, 0.0f), float2 uv3ddy = float2(0.0f, 0.0f))\n"
+        "{\n"
+        << MakeDefaultMaterial(structDesc, "    ") <<
+        "\n"
+        "    normal = float3(0.0f, 0.0f, 1.0f);\n"
+        "    occlusion = 1.0f;\n"
+        "\n"
+        "    float normalScale = 1.0f;\n"
+        "    float occlusionStrength = 1.0f;\n"
+        "\n"
+        "    uint materialCount, materialStride;\n"
+        "    MaterialsBuffer.GetDimensions(materialCount, materialStride);\n"
+        "\n"
+        "    if (materialID < 0 || materialID >= materialCount)\n"
+        "        return ret;\n"
+        "\n"
+        "    // Read material data from the buffer\n"
+        "    ret = MaterialsBuffer[materialID];\n"
+        ;
+
+    // Declare the level function
+    out2 <<
+        "Struct_" << structDesc.name << " Material_" << node.name << "_Level(StructuredBuffer<Struct_" << structDesc.name << "> MaterialsBuffer, int materialID, float2 uv0, float2 uv1, float2 uv2, float2 uv3, out float3 normal, out float occlusion,\n"
+        "    int level = 0)\n"
+        "{\n"
+        << MakeDefaultMaterial(structDesc, "    ") <<
+        "\n"
+        "    normal = float3(0.0f, 0.0f, 1.0f);\n"
+        "    occlusion = 1.0f;\n"
+        "\n"
+        "    float normalScale = 1.0f;\n"
+        "    float occlusionStrength = 1.0f;\n"
+        "\n"
+        "    uint materialCount, materialStride;\n"
+        "    MaterialsBuffer.GetDimensions(materialCount, materialStride);\n"
+        "\n"
+        "    if (materialID < 0 || materialID >= materialCount)\n"
+        "        return ret;\n"
+        "\n"
+        "    // Read material data from the buffer\n"
+        "    ret = MaterialsBuffer[materialID];\n"
+        ;
+
+
+    enum class TextureOperation
+    {
+        Multiply,
+        Assign
+    };
+
+    auto WriteTextureSampleGrad = [&sceneData, &renderGraph](std::ostringstream& out, const char* objectName, const std::string& fieldName, TextureOperation textureOperation, const SceneData::Material::Texture& textureInfo, const char* options, const char* textureReadSuffix = "") -> bool
+        {
+            if (textureInfo.fileName.empty())
+                return false;
+
+            std::filesystem::path filePath = std::filesystem::proximate(std::filesystem::path(sceneData.filename).remove_filename() / textureInfo.fileName, renderGraph.baseDirectory);
+
+            const char* operation = nullptr;
+            switch(textureOperation)
+            {
+                case TextureOperation::Multiply: operation = "*="; break;
+                case TextureOperation::Assign: operation = "="; break;
+            }
+
+            out << "            " << objectName << fieldName << " " << operation << " /*$(Image2D:\"" << filePath.string() << "\"" << options << ")*/.SampleGrad(/*$(Sampler:linear:linear:linear:wrap)*/, uv" << textureInfo.texCoordIndex << ", uv" << textureInfo.texCoordIndex << "ddx, uv" << textureInfo.texCoordIndex << "ddy)" << textureInfo.channels << textureReadSuffix << ";\n";
+
+            return true;
+        }
+    ;
+
+    auto WriteTextureSampleLevel = [&sceneData, &renderGraph](std::ostringstream& out, const char* objectName, const std::string& fieldName, TextureOperation textureOperation, const SceneData::Material::Texture& textureInfo, const char* options, const char* textureReadSuffix = "") -> bool
+        {
+            if (textureInfo.fileName.empty())
+                return false;
+
+            std::filesystem::path filePath = std::filesystem::proximate(std::filesystem::path(sceneData.filename).remove_filename() / textureInfo.fileName, renderGraph.baseDirectory);
+
+            const char* operation = nullptr;
+            switch(textureOperation)
+            {
+                case TextureOperation::Multiply: operation = "*="; break;
+                case TextureOperation::Assign: operation = "="; break;
+            }
+
+            out << "            " << objectName << fieldName << " " << operation << " /*$(Image2D:\"" << filePath.string() << "\"" << options << ")*/.SampleLevel(/*$(Sampler:linear:linear:linear:wrap)*/, uv" << textureInfo.texCoordIndex << ", level)" << textureInfo.channels << textureReadSuffix << ";\n";
+
+            return true;
+        }
+    ;
+
+    std::ostringstream out1Switch, out2Switch;
+    out1Switch <<
+        "\n"
+        "    // Sample the textures\n"
+        "    switch(materialID)\n"
+        "    {\n"
+        ;
+
+    out2Switch <<
+        "\n"
+        "    // Sample the textures\n"
+        "    switch(materialID)\n"
+        "    {\n"
+        ;
+
+    int caseCount = 0;
+    for (size_t materialIndex = 0; materialIndex < sceneData.materials.size(); ++materialIndex)
+    {
+        const SceneData::Material& material = sceneData.materials[materialIndex];
+
+        std::ostringstream out1SwitchCase, out2SwitchCase;
+
+        if (!material.name.empty())
+        {
+            out1SwitchCase << "        // " << material.name << "\n";
+            out2SwitchCase << "        // " << material.name << "\n";
+        }
+
+        out1SwitchCase <<
+            "        case " << materialIndex << ":\n"
+            "        {\n"
+            ;
+
+        out2SwitchCase <<
+            "        case " << materialIndex << ":\n"
+            "        {\n"
+            ;
+
+        bool wroteInCase = false;
+        if (material.normalScale != 1.0f)
+        {
+            wroteInCase = true;
+            out1SwitchCase << "            normalScale = (float)" << material.normalScale << ";\n";
+            out2SwitchCase << "            normalScale = (float)" << material.normalScale << ";\n";
+        }
+        if (material.occlusionStrength != 1.0f)
+        {
+            wroteInCase = true;
+            out1SwitchCase << "            occlusionStrength = (float)" << material.occlusionStrength << ";\n";
+            out2SwitchCase << "            occlusionStrength = (float)" << material.occlusionStrength << ";\n";
+        }
+
+        for (const StructField& field : structDesc.fields)
+        {
+            switch (field.semantic)
+            {
+                case StructFieldSemantic::Material_BaseColor:
+                {
+                    wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.baseColorTexture, ":Any:float4:true:true");
+                    wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.baseColorTexture, ":Any:float4:true:true");
+                    break;
+                }
+                case StructFieldSemantic::Material_Emissive:
+                {
+                    wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.emissiveTexture, ":Any:float4:true:true");
+                    wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.emissiveTexture, ":Any:float4:true:true");
+                    break;
+                }
+                case StructFieldSemantic::Material_Metallic:
+                {
+                    wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.metallicTexture, ":Any:float4:false:true");
+                    wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.metallicTexture, ":Any:float4:false:true");
+                    break;
+                }
+                case StructFieldSemantic::Material_Roughness:
+                {
+                    wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.roughnessTexture, ":Any:float4:false:true");
+                    wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "ret.", field.name, TextureOperation::Multiply, material.roughnessTexture, ":Any:float4:false:true");
+                    break;
+                }
+            }
+        }
+
+        wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "", "normal", TextureOperation::Assign, material.normalTexture, ":Any:float4:false:true", " * 2.0f - 1.0f");
+        wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "", "normal", TextureOperation::Assign, material.normalTexture, ":Any:float4:false:true", " * 2.0f - 1.0f");
+
+        wroteInCase |= WriteTextureSampleGrad(out1SwitchCase, "", "occlusion", TextureOperation::Assign, material.occlusionTexture, ":Any:float4:false:true");
+        wroteInCase |= WriteTextureSampleLevel(out2SwitchCase, "", "occlusion", TextureOperation::Assign, material.occlusionTexture, ":Any:float4:false:true");
+        out1SwitchCase <<
+            "            break;\n"
+            "        }\n"
+            ;
+
+        out2SwitchCase <<
+            "            break;\n"
+            "        }\n"
+            ;
+
+        if (wroteInCase)
+        {
+            if (caseCount > 0)
+            {
+                out1Switch << "\n";
+                out2Switch << "\n";
+            }
+            out1Switch << out1SwitchCase.str();
+            out2Switch << out2SwitchCase.str();
+            caseCount++;
+        }
+    }
+
+    out1Switch <<
+        "    }\n"
+        ;
+
+    out2Switch <<
+        "    }\n"
+        ;
+
+    if (caseCount > 0)
+    {
+        out1 << out1Switch.str();
+        out2 << out2Switch.str();
+    }
+
+    out1 <<
+        "\n"
+        "    normal = normalize((normal * 2.0f - 1.0f) * float3(normalScale, normalScale, 1.0f));\n"
+        ;
+
+    out2 <<
+        "\n"
+        "    normal = normalize((normal * 2.0f - 1.0f) * float3(normalScale, normalScale, 1.0f));\n"
+        ;
+
+
+    for (const StructField& field : structDesc.fields)
+    {
+        if (field.semantic == StructFieldSemantic::Material_BaseColor)
+        {
+            out1 <<
+                "    ret." << field.name << ".rgb = lerp(ret." << field.name << ".rgb, ret." << field.name << ".rgb * occlusion, occlusionStrength);\n"
+                ;
+            out2 <<
+                "    ret." << field.name << ".rgb = lerp(ret." << field.name << ".rgb, ret." << field.name << ".rgb * occlusion, occlusionStrength);\n"
+                ;
+            break;
+        }
+    }
+
+    // Close the functions
+    out1 <<
+        "\n"
+        "    return ret;\n"
+        "};\n";
+
+    out2 <<
+        "\n"
+        "    return ret;\n"
+        "};\n";
+
+    // Append out2 to out1
+    out1 << "\n" << out2.str();
+
+    // Only write the file if it has changed.
+    std::string filePath(desc.buffer.materialShaderFile);
+    if (std::filesystem::path(filePath).is_relative())
+        filePath = std::filesystem::weakly_canonical(renderGraph.baseDirectory + desc.buffer.materialShaderFile).string();
+    WriteFileIfDifferent(filePath, out1.str());
+}
+
 void RuntimeTypes::RenderGraphNode_Resource_Buffer::Release(GigiInterpreterPreviewWindowDX12& interpreter)
 {
 	RenderGraphNode_Base::Release(interpreter);
@@ -230,7 +626,7 @@ bool GigiInterpreterPreviewWindowDX12::MakeAccelerationStructures(const RenderGr
 		D3D12_HEAP_TYPE_DEFAULT,
 		nodeNameTLAS.c_str()
 	);
-	m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_tlas, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));
+	m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_tlas, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, node.name.c_str()));
 
 	std::string nodeNameBLAS = node.name + " BLAS";
 	runtimeData.m_blasSize = (int)bottomLevelPrebuildInfo.ResultDataMaxSizeInBytes;
@@ -242,7 +638,7 @@ bool GigiInterpreterPreviewWindowDX12::MakeAccelerationStructures(const RenderGr
 		D3D12_HEAP_TYPE_DEFAULT,
 		nodeNameBLAS.c_str()
 	);
-	m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_blas, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE));
+	m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_blas, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, node.name.c_str()));
 
 	// Create an upload buffer for the instance descs and put the data in there	
 	{
@@ -350,7 +746,7 @@ inline void SetToZero(char* dest, int index, DataFieldComponentType destType)
 	}
 }
 
-static std::vector<char> LoadTypedBufferPly(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const PLYCache::PLYData& plyData)
+static std::vector<char> LoadTypedBufferPlyFlattened(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const PLYCache::PLYData& plyData)
 {
 	std::vector<char> ret;
 
@@ -418,7 +814,113 @@ static std::vector<char> LoadTypedBufferPly(const GigiInterpreterPreviewWindowDX
 	return ret;
 }
 
-static std::vector<char> LoadStructuredBufferPly(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const RenderGraph& renderGraph, const PLYCache::PLYData& plyData)
+static std::vector<char> LoadStructuredBufferPly(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const RenderGraph& renderGraph, const PLYCache::ElementGroup& plyData)
+{
+    struct FieldCopy
+    {
+        size_t fieldIndex = 0;
+        size_t fieldOffset = 0;
+    };
+    std::unordered_map<size_t, FieldCopy> fieldCopies;
+
+    // Allocate the return buffer
+    const Struct& structDesc = renderGraph.structs[desc.buffer.structIndex];
+    std::vector<char> ret(structDesc.sizeInBytes* plyData.count);
+    if (structDesc.sizeInBytes == 0)
+        return ret;
+
+    // Map the destination struct fields to the source properties
+    size_t structOffset = 0;
+    for (size_t fieldIndex = 0; fieldIndex < structDesc.fields.size(); ++fieldIndex)
+    {
+        const StructField& field = structDesc.fields[fieldIndex];
+
+        for (size_t propertyIndex = 0; propertyIndex < plyData.properties.size(); ++propertyIndex)
+        {
+            if (!plyData.properties[propertyIndex].isList && plyData.properties[propertyIndex].name == field.name)
+            {
+                FieldCopy fieldCopy;
+                fieldCopy.fieldIndex = fieldIndex;
+                fieldCopy.fieldOffset = structOffset;
+                fieldCopies[propertyIndex] = fieldCopy;
+                break;
+            }
+        }
+        structOffset += field.sizeInBytes;
+    }
+
+    // Default initialize the struct
+    {
+        // Make a default initialized struct
+        std::vector<unsigned char> defaultStruct = MakeDefaultStruct(structDesc);
+
+        // memcpy the default object to default initialize the entire buffer
+        size_t count = ret.size() / structDesc.sizeInBytes;
+        for (size_t i = 0; i < count; ++i)
+            memcpy(&ret[i * structDesc.sizeInBytes], defaultStruct.data(), structDesc.sizeInBytes);
+    }
+
+    // Do the copies
+    const unsigned char* src = plyData.data.data();
+    for (size_t rowIndex = 0; rowIndex < plyData.count; ++rowIndex)
+    {
+        char* dest = &ret[rowIndex * structDesc.sizeInBytes];
+
+        for (size_t propertyIndex = 0; propertyIndex < plyData.properties.size(); ++propertyIndex)
+        {
+            const PLYCache::Property& property = plyData.properties[propertyIndex];
+
+            // If we want to copy this property to the struct
+            auto it = fieldCopies.find(propertyIndex);
+            if (it != fieldCopies.end())
+            {
+                // Note: lists are not added to fieldCopies, so this is never a list
+                GigiAssert(!property.isList, "Lists not supported");
+
+                const FieldCopy& fieldCopy = it->second;
+                const StructField& field = structDesc.fields[fieldCopy.fieldIndex];
+                DataFieldTypeInfoStruct fieldTypeInfo = DataFieldTypeInfo(field.type);
+
+                switch (fieldTypeInfo.componentType)
+                {
+                    case DataFieldComponentType::_int: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(int*)&dest[fieldCopy.fieldOffset]); break;
+                    case DataFieldComponentType::_uint16_t: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(uint16_t*)&dest[fieldCopy.fieldOffset]); break;
+                    case DataFieldComponentType::_uint32_t: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(uint32_t*)&dest[fieldCopy.fieldOffset]); break;
+                    case DataFieldComponentType::_int64_t: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(int64_t*)&dest[fieldCopy.fieldOffset]); break;
+                    case DataFieldComponentType::_uint64_t: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(uint64_t*)&dest[fieldCopy.fieldOffset]); break;
+                    case DataFieldComponentType::_float: src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, *(float*)&dest[fieldCopy.fieldOffset]); break;
+                    default:
+                    {
+                        GigiAssert(false, "Unhandled DataFieldComponentType in " __FUNCTION__);
+                    }
+                }
+            }
+            // Else we want to skip this property
+            else
+            {
+                if (property.isList)
+                {
+                    int listSize = 0;
+                    src = PLYCache::ReadFromBinaryAndCastTo(src, property.listSizeType, listSize);
+                    for (int listIndex = 0; listIndex < listSize; ++listIndex)
+                    {
+                        float dummy = 0.0f;
+                        src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, dummy);
+                    }
+                }
+                else
+                {
+                    float dummy = 0.0f;
+                    src = PLYCache::ReadFromBinaryAndCastTo(src, property.type, dummy);
+                }
+            }
+        }
+    }
+
+    return ret;
+}
+
+static std::vector<char> LoadStructuredBufferPlyFlattened(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const RenderGraph& renderGraph, const PLYCache::PLYData& plyData)
 {
 	std::vector<char> ret;
 
@@ -499,8 +1001,19 @@ static std::vector<char> LoadStructuredBufferPly(const GigiInterpreterPreviewWin
 	return ret;
 }
 
-static std::vector<char> LoadStructuredBuffer(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const RenderGraph &renderGraph, const std::vector<FlattenedVertex>& flattenedVertices)
+static std::vector<char> LoadStructuredBuffer(GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const RenderGraph &renderGraph, const SceneData& sceneData)
 {
+    const Struct& structDesc = renderGraph.structs[desc.buffer.structIndex];
+    std::vector<char> ret;
+    if (structDesc.sizeInBytes == 0)
+        return ret;
+
+    // Init the bounds
+    bool firstPos = true;
+    desc.buffer.boundsMin[0] = desc.buffer.boundsMax[0] = 0.0f;
+    desc.buffer.boundsMin[1] = desc.buffer.boundsMax[1] = 0.0f;
+    desc.buffer.boundsMin[2] = desc.buffer.boundsMax[2] = 0.0f;
+
     // Get the transforms
     DirectX::XMMATRIX transform, transformInverseTranspose;
     {
@@ -555,10 +1068,35 @@ static std::vector<char> LoadStructuredBuffer(const GigiInterpreterPreviewWindow
     };
 
 	// Allocate space to hold the results
-	const Struct& structDesc = renderGraph.structs[desc.buffer.structIndex];
-	size_t vertexCount = flattenedVertices.size();
-	size_t destVertexSize = structDesc.sizeInBytes;
-	std::vector<char> ret(destVertexSize * vertexCount, 0);
+	size_t vertexCount = sceneData.flattenedVertices.size();
+    size_t lightCount = sceneData.lights.size();
+    size_t materialCount = sceneData.materials.size();
+	size_t destStructSize = structDesc.sizeInBytes;
+    switch (desc.buffer.dataStream)
+    {
+        case GGUserFile_SceneDataStream::GeometryFlat: ret.resize(destStructSize * vertexCount, 0); break;
+        case GGUserFile_SceneDataStream::Lights: ret.resize(destStructSize * lightCount, 0); break;
+        case GGUserFile_SceneDataStream::Materials: ret.resize(destStructSize * materialCount, 0); break;
+        default:
+        {
+            GigiAssert(false, "Unhandled data stream in " __FUNCTION__);
+            break;
+        }
+    }
+
+    // Default initialize the destination
+    // Note: even though we default initialize, we may not get the default values when we expect them.
+    // For instance, if the obj material file doesn't have roughness for a specific material, the obj loader will default initialize roughness and we will take that value.
+    // We could add a bool for each material value about whether it was set in the source file, but the loaders would have to also support exposing that concept.
+    {
+        // Make a default initialized struct
+        std::vector<unsigned char> defaultStruct = MakeDefaultStruct(structDesc);
+
+        // memcpy the default object to default initialize the entire buffer
+        size_t count = ret.size() / destStructSize;
+        for (size_t i = 0; i < count; ++i)
+            memcpy(&ret[i * destStructSize], defaultStruct.data(), destStructSize);
+    }
 
 	// gather the data
 	size_t offset = 0;
@@ -566,179 +1104,150 @@ static std::vector<char> LoadStructuredBuffer(const GigiInterpreterPreviewWindow
 	{
 		DataFieldTypeInfoStruct typeInfo = DataFieldTypeInfo(field.type);
 
-		// Note: There are two loops in each case.
-		// 1) The first loop copies data from flattenedVertices into the structured buffer "ret".  If ret doesn't have enough channels, it only takes as many values as it can.
-		// 2) If ret had more channels than it should, it fills it with zeros to ensure initialization.
-		switch (field.semantic)
-		{
-			case StructFieldSemantic::Position:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-                    Vec3 position = flattenedVertices[vertexIndex].position;
-                    if (needsTransformation)
-                        transformPosition(position.data());
+        auto CopyField = [destStructSize, typeInfo]<typename T>(const T* src, size_t srcCount, char* dest)
+            {
+                int index = 0;
 
-					int index = 0;
-					while (index < min(3, typeInfo.componentCount))
-					{
-                        AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, position.data());
-                        index++;
-					}
+                // Copy the available data from source
+                while (index < min(srcCount, typeInfo.componentCount))
+                {
+                    AssignWithCast(dest, index, typeInfo.componentType, src);
+                    index++;
+                }
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::Color:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-					int index = 0;
-					while (index < min(4, typeInfo.componentCount))
-					{
-						AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, flattenedVertices[vertexIndex].albedo.data());
-						index++;
-					}
+                // If source didn't have enough components, zero the rest
+                while (index < typeInfo.componentCount)
+                {
+                    SetToZero(dest, index, typeInfo.componentType);
+                    index++;
+                }
+            }
+        ;
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::Normal:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-                    Vec3 normal = flattenedVertices[vertexIndex].normal;
-                    if (needsTransformation)
-                        transformNormal(normal.data());
+        auto CopyFieldArray = [CopyField]<typename T, size_t N>(const std::array<T, N>& src, char* dest)
+            {
+                CopyField(src.data(), N, dest);
+            }
+        ;
 
-					int index = 0;
-					while (index < min(3, typeInfo.componentCount))
-					{
-						AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, normal.data());
-						index++;
-					}
+        auto CopyFieldScalar = [CopyField]<typename T>(const T& src, char* dest)
+            {
+                CopyField(&src, 1, dest);
+            }
+        ;
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::Tangent:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-                    Vec4 tangent = flattenedVertices[vertexIndex].tangent;
-                    if (needsTransformation)
-                        transformTangent(tangent.data());
+        // Unknown and invalid semantics are left at their default values
+        switch (desc.buffer.dataStream)
+        {
+            // Material data stream
+            case GGUserFile_SceneDataStream::Materials:
+            {
+                for (size_t materialIndex = 0; materialIndex < materialCount; ++materialIndex)
+                {
+                    char* dest = &ret[materialIndex * destStructSize + offset];
+                    switch (field.semantic)
+                    {
+                        case StructFieldSemantic::Material_BaseColor: CopyFieldArray(sceneData.materials[materialIndex].baseColorFactor, dest); break;
+                        case StructFieldSemantic::Material_Emissive: CopyFieldArray(sceneData.materials[materialIndex].emissiveFactor, dest); break;
+                        case StructFieldSemantic::Material_Metallic: CopyFieldScalar(sceneData.materials[materialIndex].metallicFactor, dest); break;
+                        case StructFieldSemantic::Material_Roughness: CopyFieldScalar(sceneData.materials[materialIndex].roughnessFactor, dest); break;
+                        case StructFieldSemantic::Material_AlphaMode: CopyFieldScalar(sceneData.materials[materialIndex].alphaMode, dest); break;
+                        case StructFieldSemantic::Material_AlphaCutoff: CopyFieldScalar(sceneData.materials[materialIndex].alphaCutoff, dest); break;
+                        case StructFieldSemantic::Material_DoubleSided: CopyFieldScalar(sceneData.materials[materialIndex].doubleSided, dest); break;
+                    }
+                }
+                break;
+            }
+            // Light data stream
+            case GGUserFile_SceneDataStream::Lights:
+            {
+                for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex)
+                {
+                    char* dest = &ret[lightIndex * destStructSize + offset];
+                    switch (field.semantic)
+                    {
+                        case StructFieldSemantic::Light_PosDir: CopyFieldArray(sceneData.lights[lightIndex].posDir, dest); break;
+                        case StructFieldSemantic::Light_ColorIntensity: CopyFieldArray(sceneData.lights[lightIndex].colorIntensity, dest); break;
+                        case StructFieldSemantic::Light_Range: CopyFieldScalar(sceneData.lights[lightIndex].range, dest); break;
+                        case StructFieldSemantic::Light_SpotInnerOuterRad: CopyFieldArray(sceneData.lights[lightIndex].spotInnerOuterRad, dest); break;
+                    }
+                }
+                break;
+            }
+            // Geometry data stream
+            case GGUserFile_SceneDataStream::GeometryFlat:
+            {
+                for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
+                {
+                    char* dest = &ret[vertexIndex * destStructSize + offset];
+                    switch (field.semantic)
+                    {
+                        case StructFieldSemantic::Position:
+                        {
+                            Vec3 position = sceneData.flattenedVertices[vertexIndex].position;
 
-					int index = 0;
-					while (index < min(4, typeInfo.componentCount))
-					{
-						AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, tangent.data());
-						index++;
-					}
+                            if (needsTransformation)
+                                transformPosition(position.data());
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::UV:
-			{
-				if (field.semanticIndex < _countof(FlattenedVertex::uvs))
-				{
-					for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-					{
-						int index = 0;
-						while (index < min(2, typeInfo.componentCount))
-						{
-							AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, flattenedVertices[vertexIndex].uvs[field.semanticIndex].data());
-							index++;
-						}
+                            if (firstPos)
+                            {
+                                desc.buffer.boundsMin[0] = desc.buffer.boundsMax[0] = position[0];
+                                desc.buffer.boundsMin[1] = desc.buffer.boundsMax[1] = position[1];
+                                desc.buffer.boundsMin[2] = desc.buffer.boundsMax[2] = position[2];
+                                firstPos = false;
+                            }
+                            else
+                            {
+                                desc.buffer.boundsMin[0] = min(desc.buffer.boundsMin[0], position[0]);
+                                desc.buffer.boundsMin[1] = min(desc.buffer.boundsMin[1], position[1]);
+                                desc.buffer.boundsMin[2] = min(desc.buffer.boundsMin[2], position[2]);
+                                desc.buffer.boundsMax[0] = max(desc.buffer.boundsMax[0], position[0]);
+                                desc.buffer.boundsMax[1] = max(desc.buffer.boundsMax[1], position[1]);
+                                desc.buffer.boundsMax[2] = max(desc.buffer.boundsMax[2], position[2]);
+                            }
 
-						while (index < typeInfo.componentCount)
-						{
-							SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-							index++;
-						}
-					}
-				}
-				else
-				{
-					// invalid semantic index gets all zeros
-					for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-					{
-						int index = 0;
-						while (index < typeInfo.componentCount)
-						{
-							SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-							index++;
-						}
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::MaterialID:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-					int index = 0;
-					while (index < min(1, typeInfo.componentCount))
-					{
-						AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, &flattenedVertices[vertexIndex].materialID);
-						index++;
-					}
+                            CopyFieldArray(position, dest);
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			case StructFieldSemantic::ShapeID:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-				{
-					int index = 0;
-					while (index < min(1, typeInfo.componentCount))
-					{
-						AssignWithCast(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType, &flattenedVertices[vertexIndex].shapeIndex);
-						index++;
-					}
+                            break;
+                        }
+                        case StructFieldSemantic::Color: CopyFieldArray(sceneData.flattenedVertices[vertexIndex].albedo, dest); break;
+                        case StructFieldSemantic::Normal:
+                        {
+                            Vec3 normal = sceneData.flattenedVertices[vertexIndex].normal;
 
-					while (index < typeInfo.componentCount)
-					{
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-						index++;
-					}
-				}
-				break;
-			}
-			default:
-			{
-				for (size_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex)
-					for (int index = 0; index < typeInfo.componentCount; ++index)
-						SetToZero(&ret[vertexIndex * destVertexSize + offset], index, typeInfo.componentType);
-			}
-		}
+                            if (needsTransformation)
+                                transformNormal(normal.data());
+
+                            CopyFieldArray(normal, dest);
+
+                            break;
+                        }
+                        case StructFieldSemantic::Tangent:
+                        {
+                            Vec4 tangent = sceneData.flattenedVertices[vertexIndex].tangent;
+
+                            if (needsTransformation)
+                                transformTangent(tangent.data());
+
+                            CopyFieldArray(tangent, dest);
+
+                            break;
+                        }
+                        case StructFieldSemantic::UV:
+                        {
+                            if (field.semanticIndex < _countof(SceneData::Vertex::uvs))
+                                CopyFieldArray(sceneData.flattenedVertices[vertexIndex].uvs[field.semanticIndex], dest);
+                            break;
+                        }
+                        case StructFieldSemantic::MaterialID: CopyFieldScalar(sceneData.flattenedVertices[vertexIndex].materialID, dest); break;
+                        case StructFieldSemantic::ShapeID: CopyFieldScalar(sceneData.flattenedVertices[vertexIndex].shapeIndex, dest); break;
+                    }
+                }
+
+                break;
+            }
+
+        }
 
 		offset += field.sizeInBytes;
 	}
@@ -746,8 +1255,13 @@ static std::vector<char> LoadStructuredBuffer(const GigiInterpreterPreviewWindow
 	return ret;
 }
 
-static std::vector<char> LoadTypedBuffer(const GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const std::vector<FlattenedVertex>& flattenedVertices)
+static std::vector<char> LoadTypedBuffer(GigiInterpreterPreviewWindowDX12::ImportedResourceDesc& desc, const std::vector<SceneData::Vertex>& flattenedVertices)
 {
+    // Init the bounds
+    desc.buffer.boundsMin[0] = desc.buffer.boundsMax[0] = 0.0f;
+    desc.buffer.boundsMin[1] = desc.buffer.boundsMax[1] = 0.0f;
+    desc.buffer.boundsMin[2] = desc.buffer.boundsMax[2] = 0.0f;
+
     // Get the transforms
     DirectX::XMMATRIX transform, transformInverseTranspose;
     {
@@ -789,6 +1303,22 @@ static std::vector<char> LoadTypedBuffer(const GigiInterpreterPreviewWindowDX12:
         Vec3 position = flattenedVertices[vertexIndex].position;
         if (needsTransformation)
             transformPosition(position.data());
+
+        if (vertexIndex == 0)
+        {
+            desc.buffer.boundsMin[0] = desc.buffer.boundsMax[0] = position[0];
+            desc.buffer.boundsMin[1] = desc.buffer.boundsMax[1] = position[1];
+            desc.buffer.boundsMin[2] = desc.buffer.boundsMax[2] = position[2];
+        }
+        else
+        {
+            desc.buffer.boundsMin[0] = min(desc.buffer.boundsMin[0], position[0]);
+            desc.buffer.boundsMin[1] = min(desc.buffer.boundsMin[1], position[1]);
+            desc.buffer.boundsMin[2] = min(desc.buffer.boundsMin[2], position[2]);
+            desc.buffer.boundsMax[0] = max(desc.buffer.boundsMax[0], position[0]);
+            desc.buffer.boundsMax[1] = max(desc.buffer.boundsMax[1], position[1]);
+            desc.buffer.boundsMax[2] = max(desc.buffer.boundsMax[2], position[2]);
+        }
 
 		int index = 0;
 		while (index < min(3, typeInfo.componentCount))
@@ -1109,12 +1639,17 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionImported(const RenderGraphNod
 		m_importedResources[node.name].stale = false;
 		m_importedResources[node.name].nodeIndex = node.nodeIndex;
 		m_importedResources[node.name].resourceIndex = 0; // corresponds to the initial state resource being the first viewable resource
+
+        // make a material shader file which will pass shader compilation, even though the material data isn't loaded enough to fill it out.
+        WriteDummyMaterialShaderFile(m_renderGraph, node, m_importedResources[node.name], m_logFn);
+
 		return true;
 	}
 
 	if (nodeAction == NodeAction::Execute)
 	{
 		ImportedResourceDesc& desc = m_importedResources[node.name];
+        desc.stale = false;
 
 		bool hasFileName = !desc.buffer.fileName.empty();
 		bool hasEnoughInfoToCreate = false;
@@ -1148,98 +1683,119 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionImported(const RenderGraphNod
 			{
 				std::filesystem::path p(desc.buffer.fileName);
 				FileWatchOwner fileWatchOwner = FileWatchOwner::FileCache;
-				if (p.extension() == ".obj")
-					fileWatchOwner = FileWatchOwner::ObjCache;
-				else if (p.extension() == ".fbx")
-					fileWatchOwner = FileWatchOwner::FBXCache;
+				if (p.extension() == ".obj" || p.extension() == ".fbx" || p.extension() == ".gltf" || p.extension() == ".glb")
+					fileWatchOwner = FileWatchOwner::SceneCache;
 				else if (p.extension() == ".ply")
 					fileWatchOwner = FileWatchOwner::PLYCache;
 
 				m_fileWatcher.Add(desc.buffer.fileName.c_str(), fileWatchOwner);
 
-				if (p.extension() == ".ply")
+                if (fileWatchOwner == FileWatchOwner::SceneCache && desc.buffer.loadBufferAs == GGUserFile_LoadBufferAs::Auto)
+                {
+                    // Load the scene data
+                    std::vector<char> ret;
+                    SceneData& sceneData = m_scenes.Get(m_files, desc.buffer.fileName.c_str());
+                    if (!sceneData.warn.empty())
+                        m_logFn(LogLevel::Warn, "Loading scene for buffer \"%s\": %s", node.name.c_str(), sceneData.warn.c_str());
+                    if (!sceneData.error.empty())
+                        m_logFn(LogLevel::Warn, "Loading scene for buffer \"%s\": %s", node.name.c_str(), sceneData.error.c_str());
+
+                    if (sceneData.valid)
+                    {
+                        // Can't make empty buffers, so make sure there's at least 1 light
+                        if (sceneData.lights.empty())
+                        {
+                            SceneData::Light blackLight;
+                            blackLight.colorIntensity = Vec4{ 0.0f, 0.0f, 0.0f, 0.0f };
+                            sceneData.lights.push_back(blackLight);
+                        }
+
+                        // Can't make empty buffers, so make sure there's at least 1 material
+                        if (sceneData.materials.empty())
+                        {
+                            SceneData::Material whiteMaterial;
+                            sceneData.materials.push_back(whiteMaterial);
+                        }
+
+                        if (desc.buffer.dataStream == GGUserFile_SceneDataStream::Materials && !desc.buffer.materialShaderFile.empty())
+                            WriteMaterialShaderFile(m_renderGraph, node, sceneData, desc, m_logFn);
+
+                        // Load a typed buffer
+                        if (desc.buffer.type != DataFieldType::Count)
+                            rawBytes = LoadTypedBuffer(desc, sceneData.flattenedVertices);
+                        // Load a structured buffer
+                        else
+                            rawBytes = LoadStructuredBuffer(desc, m_renderGraph, sceneData);
+                    }
+                }
+                else if (fileWatchOwner == FileWatchOwner::PLYCache && desc.buffer.loadBufferAs == GGUserFile_LoadBufferAs::Auto)
 				{
-					// Load the ply data
-					PLYCache::PLYData plyData = m_plys.GetFlattened(m_files, desc.buffer.fileName.c_str());
+                    // If we should flatten it as a mesh
+                    if (desc.buffer.PLYSettings.flatten)
+                    {
+                        // Load the ply data
+                        PLYCache::PLYData plyData = m_plys.GetFlattened(m_files, desc.buffer.fileName.c_str());
 
-					if (!plyData.warn.empty())
-						m_logFn(LogLevel::Warn, "Loading Obj for buffer \"%s\": %s", node.name.c_str(), plyData.warn.c_str());
-					if (!plyData.error.empty())
-						m_logFn(LogLevel::Warn, "Loading Obj for buffer \"%s\": %s", node.name.c_str(), plyData.error.c_str());
+                        if (!plyData.warn.empty())
+                            m_logFn(LogLevel::Warn, "Loading Ply for buffer \"%s\": %s", node.name.c_str(), plyData.warn.c_str());
+                        if (!plyData.error.empty())
+                            m_logFn(LogLevel::Warn, "Loading Ply for buffer \"%s\": %s", node.name.c_str(), plyData.error.c_str());
 
-					// load the data if it's valid
-					if (plyData.valid)
-					{
-						// Load a typed buffer
-						if (desc.buffer.type != DataFieldType::Count)
-							rawBytes = LoadTypedBufferPly(desc, plyData);
-						// Load a structured buffer
-						else
-							rawBytes = LoadStructuredBufferPly(desc, m_renderGraph, plyData);
-					}
+                        // load the data if it's valid
+                        if (plyData.valid)
+                        {
+                            // Load a typed buffer
+                            if (desc.buffer.type != DataFieldType::Count)
+                                rawBytes = LoadTypedBufferPlyFlattened(desc, plyData);
+                            // Load a structured buffer
+                            else
+                                rawBytes = LoadStructuredBufferPlyFlattened(desc, m_renderGraph, plyData);
+                        }
+                    }
+                    // otherwise load it like a generic data file
+                    else
+                    {
+                        // Load the ply data
+                        const PLYCache::PLYData& plyData = m_plys.Get(m_files, desc.buffer.fileName.c_str());
+
+                        if (!plyData.warn.empty())
+                            m_logFn(LogLevel::Warn, "Loading Ply for buffer \"%s\": %s", node.name.c_str(), plyData.warn.c_str());
+                        if (!plyData.error.empty())
+                            m_logFn(LogLevel::Warn, "Loading Ply for buffer \"%s\": %s", node.name.c_str(), plyData.error.c_str());
+
+                        const PLYCache::ElementGroup* elementGroup = nullptr;
+                        if (!desc.buffer.PLYSettings.element.empty())
+                        {
+                            for (size_t i = 0; i < plyData.elementGroups.size(); ++i)
+                            {
+                                if (plyData.elementGroups[i].name == desc.buffer.PLYSettings.element)
+                                {
+                                    elementGroup = &plyData.elementGroups[i];
+                                    break;
+                                }
+                            }
+
+                            if (!elementGroup)
+                                m_logFn(LogLevel::Error, "PLY file \"%s\" does not have an element group named \"%s\", so cannot load buffer \"%s\".", desc.buffer.fileName.c_str(), desc.buffer.PLYSettings.element.c_str(), node.name.c_str());
+                        }
+                        else if (plyData.elementGroups.size() == 1)
+                            elementGroup = &plyData.elementGroups[0];
+                        else
+                            m_logFn(LogLevel::Error, "PLY file \"%s\" has multiple element groups, so you must specify which one to load from in the buffer's PLY settings.  Cannot load buffer \"%s\".", desc.buffer.fileName.c_str(), node.name.c_str());
+
+                        // load the data if it's valid, and if we have an element group to load from.
+                        if (plyData.valid && elementGroup)
+                        {
+                            // Load a typed buffer
+                            if (desc.buffer.type != DataFieldType::Count)
+                                m_logFn(LogLevel::Error, "PLY files must be loaded as a structured format. Cannot load buffer \"%s\" with a typed format.", node.name.c_str());
+                            // Load a structured buffer
+                            else
+                                rawBytes = LoadStructuredBufferPly(desc, m_renderGraph, *elementGroup);
+                        }
+                    }
 				}
-				else if (p.extension() == ".obj")
-				{
-					// Load the obj data
-					std::vector<char> ret;
-					const ObjCache::OBJData& objData = m_objs.Get(m_files, desc.buffer.fileName.c_str());
-					if (!objData.warn.empty())
-						m_logFn(LogLevel::Warn, "Loading Obj for buffer \"%s\": %s", node.name.c_str(), objData.warn.c_str());
-					if (!objData.error.empty())
-						m_logFn(LogLevel::Warn, "Loading Obj for buffer \"%s\": %s", node.name.c_str(), objData.error.c_str());
-
-					if (objData.valid)
-					{
-						// store which shapes are in the mesh
-						runtimeData.shapes.clear();
-						for (auto shape : objData.shapes)
-							runtimeData.shapes.push_back(shape.name);
-
-						// find out which materials are used.
-						std::unordered_set<int> materialsUsed;
-						for (const auto& vertex : objData.flattenedVertices)
-							materialsUsed.insert(vertex.materialID);
-
-						// store which materials are referenced by the mesh, and which are actually used.
-						runtimeData.materials.clear();
-						for (int materialIndex = 0; materialIndex < (int)objData.materials.size(); ++materialIndex)
-						{
-							const tinyobj::material_t& material = objData.materials[materialIndex];
-
-							bool used = (materialsUsed.count(materialIndex) > 0);
-
-							runtimeData.materials.push_back(RuntimeTypes::RenderGraphNode_Resource_Buffer::MaterialInfo(material.name, used));
-						}
-
-						// Load a typed buffer
-						if (desc.buffer.type != DataFieldType::Count)
-							rawBytes = LoadTypedBuffer(desc, objData.flattenedVertices);
-						// Load a structured buffer
-						else
-							rawBytes = LoadStructuredBuffer(desc, m_renderGraph, objData.flattenedVertices);
-					}
-				}
-				else if (p.extension() == ".fbx")
-				{
-					// Load the fbx data
-					std::vector<char> ret;
-					const FBXCache::FBXData& fbxData = m_fbxs.Get(m_files, desc.buffer.fileName.c_str());
-					if (!fbxData.warn.empty())
-						m_logFn(LogLevel::Warn, "Loading fbx for buffer \"%s\": %s", node.name.c_str(), fbxData.warn.c_str());
-					if (!fbxData.error.empty())
-						m_logFn(LogLevel::Warn, "Loading fbx for buffer \"%s\": %s", node.name.c_str(), fbxData.error.c_str());
-
-					if (fbxData.valid)
-					{
-						// Load a typed buffer
-						if (desc.buffer.type != DataFieldType::Count)
-							rawBytes = LoadTypedBuffer(desc, fbxData.flattenedVertices);
-						// Load a structured buffer
-						else
-							rawBytes = LoadStructuredBuffer(desc, m_renderGraph, fbxData.flattenedVertices);
-					}
-				}
-				else if (p.extension() == ".csv")
+				else if (p.extension() == ".csv" && desc.buffer.loadBufferAs == GGUserFile_LoadBufferAs::Auto)
 				{
 					const FileCache::File& file = m_files.Get(desc.buffer.fileName.c_str());
 
@@ -1260,7 +1816,7 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionImported(const RenderGraphNod
 
 				if (rawBytes.size() == 0)
 				{
-					m_logFn(LogLevel::Error, "Could not load file \"%s\", or it was empty", desc.buffer.fileName.c_str());
+					m_logFn(LogLevel::Error, "Could not load file \"%s\" for buffer \"%s\", or it was empty", desc.buffer.fileName.c_str(), node.name.c_str());
 					desc.state = ImportedResourceState::failed;
 					return false;
 				}
@@ -1283,7 +1839,7 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionImported(const RenderGraphNod
 			{
 				int structSizeBytes = (int)m_renderGraph.structs[desc.buffer.structIndex].sizeInBytes;
 
-				int bufferCount = (rawBytes.size() > 0) ? ((int)rawBytes.size() / structSizeBytes) : desc.buffer.count;
+                int bufferCount = hasFileName ? ((int)rawBytes.size() / structSizeBytes) : desc.buffer.count;
 
 				runtimeData.m_format = DXGI_FORMAT_UNKNOWN;
 				runtimeData.m_formatCount = 1;
@@ -1339,8 +1895,8 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionImported(const RenderGraphNod
 			}
 
 			// track the new resources for state transitions
-			m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_resourceInitialState, D3D12_RESOURCE_STATE_COMMON));
-			m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_resource, D3D12_RESOURCE_STATE_COMMON));
+			m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_resourceInitialState, D3D12_RESOURCE_STATE_COMMON, node.name.c_str()));
+			m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_resource, D3D12_RESOURCE_STATE_COMMON, node.name.c_str()));
 
 			// Upload raw bytes into our initial state if we have raw bytes
 			if (!rawBytes.empty())
@@ -1464,8 +2020,8 @@ bool GigiInterpreterPreviewWindowDX12::OnNodeActionNotImported(const RenderGraph
 				}
 
 				// track the new resources for state transitions
-				m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_resourceInitialState, D3D12_RESOURCE_STATE_COMMON));
-				m_transitions.Track(TRANSITION_DEBUG_INFO(runtimeData.m_resource, D3D12_RESOURCE_STATE_COMMON));
+				m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_resourceInitialState, D3D12_RESOURCE_STATE_COMMON, node.name.c_str()));
+				m_transitions.Track(TRANSITION_DEBUG_INFO_NAMED(runtimeData.m_resource, D3D12_RESOURCE_STATE_COMMON, node.name.c_str()));
 
 				// Note that the resource wants to be reset to the initial state.
 				runtimeData.m_resourceWantsReset = true;

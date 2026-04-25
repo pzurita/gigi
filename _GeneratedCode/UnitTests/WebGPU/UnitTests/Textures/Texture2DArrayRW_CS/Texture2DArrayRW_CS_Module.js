@@ -80,7 +80,7 @@ texture_RW_importedTexture_ReadOnly_size = [0, 0, 0];
 texture_RW_importedTexture_ReadOnly_format = "";
 texture_RW_importedTexture_ReadOnly_usageFlags = GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING;
 
-// Texture _loadedTexture_0
+// Texture _loadedTexture_0 : Loaded from: imageb%i.png
 texture__loadedTexture_0 = null;
 texture__loadedTexture_0_size = [0, 0, 0];
 texture__loadedTexture_0_format = "";
@@ -249,10 +249,10 @@ async Init(device, encoder, useBlockingAPIs)
         }
     }
 
-    // Load texture _loadedTexture_0 from "ImageB%i.png"
+    // Load texture _loadedTexture_0 from "imageb%i.png"
     if (this.texture__loadedTexture_0 === null)
     {
-        const loadedTex = await Shared.CreateTextureWithPNG(device, "./assets/ImageB%i.png", this.texture__loadedTexture_0_usageFlags, "2d");
+        const loadedTex = await Shared.CreateTextureWithPNG(device, "./assets/imageb%i.png", this.texture__loadedTexture_0_usageFlags, "2d");
         this.texture__loadedTexture_0 = loadedTex.texture;
         this.texture__loadedTexture_0_size = loadedTex.size;
         this.texture__loadedTexture_0_format = "rgba8unorm";

@@ -19,6 +19,7 @@
 #include "UICache.h"
 #include "Shared/HashAll.h"
 #include "Shared/UI/Shared.h"
+#include "Shared/UI/ImGuiHelper.h"
 // clang-format on
 
 #define BASIC_INPUTBOX_WIDTH 75.0f
@@ -53,6 +54,9 @@ inline void ShowUIToolTip(const char* tooltip, bool sameline = true)
         ImGui::SetTooltip("%s", tooltip);
 }
 
+// Forward declarations, as needed
+inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, StructReference& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext);
+
 // Enums
 
 #define ENUM_BEGIN(_NAME, _DESCRIPTION) \
@@ -82,13 +86,15 @@ inline void ShowUIToolTip(const char* tooltip, bool sameline = true)
         for (int enumItemIndex = 0; enumItemIndex < _countof(enumItems); ++enumItemIndex) \
             itemWidth = std::max(itemWidth, ImGui::CalcTextSize(enumItems[enumItemIndex].name).x + ImGui::GetStyle().FramePadding.x * 2.0f); \
         ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10); \
-        if (ImGui::BeginCombo(label, labelNameOuter.c_str())) \
+        if (BeginSearchableCombo(label, labelNameOuter.c_str())) \
         { \
             for (int enumItemIndex = 0; enumItemIndex < _countof(enumItems); ++enumItemIndex) \
             { \
                 std::string labelName = enumItems[enumItemIndex].name; \
                 if (labelName == "Count") \
                     labelName = "<None>"; \
+                if (!SearchableComboFilter(labelName.c_str())) \
+                    continue; \
                 bool is_selected = (std::string(enumItems[enumItemIndex].name) == EnumToString(value)); \
                 if (ImGui::Selectable(labelName.c_str(), is_selected)) \
                 { \
@@ -101,7 +107,7 @@ inline void ShowUIToolTip(const char* tooltip, bool sameline = true)
                 if (is_selected) \
                     ImGui::SetItemDefaultFocus(); \
             } \
-            ImGui::EndCombo();\
+            EndSearchableCombo();\
         } \
         if (ret) \
             OnUIValueChange(label, value, path); \
@@ -143,24 +149,24 @@ inline void ShowUIToolTip(const char* tooltip, bool sameline = true)
         ret |= ShowUI(renderGraph, nullptr, nullptr, *(_BASE*)&value, path);
 
 #define STRUCT_FIELD(_TYPE, _NAME, _DEFAULT, _DESCRIPTION, _FLAGS) \
-        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
+        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
         { \
-            if (_FLAGS & SCHEMA_FLAG_UI_CONST) \
+            if ((_FLAGS) & SCHEMA_FLAG_UI_CONST) \
                 ImGui::PushItemFlag(ImGuiItemFlags_Disabled, true); \
-            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME))); \
-            if (_FLAGS & SCHEMA_FLAG_UI_CONST) \
+            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME))); \
+            if ((_FLAGS) & SCHEMA_FLAG_UI_CONST) \
                 ImGui::PopItemFlag(); \
         }
 
 #define STRUCT_CONST(_TYPE, _NAME, _DEFAULT, _DESCRIPTION, _FLAGS)
 
 #define STRUCT_DYNAMIC_ARRAY(_TYPE, _NAME, _DESCRIPTION, _FLAGS) \
-        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
-            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value._NAME, TypePathEntry(path, TypePathEntry(#_NAME)), _FLAGS); \
+        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
+            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value._NAME, TypePathEntry(path, TypePathEntry(#_NAME)), _FLAGS); \
 
 #define STRUCT_STATIC_ARRAY(_TYPE, _NAME, _SIZE, _DEFAULT, _DESCRIPTION, _FLAGS) \
-        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
-            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, (_FLAGS & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value._NAME, TypePathEntry(path, TypePathEntry(#_NAME)), _FLAGS); \
+        if (ShowUIOverrideBase(renderGraph, _FLAGS, ret, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value.##_NAME, TypePathEntry(path, TypePathEntry(#_NAME)), ShowUIOverrideContext::Field) == UIOverrideResult::Continue) \
+            ret |= ShowUI(renderGraph, PrettyLabel(#_NAME, ((_FLAGS) & SCHEMA_FLAG_UI_NO_PRETTY_LABEL) == 0).c_str(), _DESCRIPTION, value._NAME, TypePathEntry(path, TypePathEntry(#_NAME)), _FLAGS); \
 
 #define STRUCT_END() \
         if (label && label[0]) \
@@ -544,6 +550,28 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
     return UIOverrideResult::Continue;
 }
 
+inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, GGUserFile_ImportedBuffer& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
+{
+    if (showUIOverrideContext == ShowUIOverrideContext::Field)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 1.0f, 0.0f, 1.0f });
+        ImGui::TextWrapped("These are the viewer's defaults. Delete the .gguser file or click \"Reset\" to reload them.");
+        ImGui::PopStyleColor();
+    }
+    return UIOverrideResult::Continue;
+}
+
+inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, GGUserFile_ImportedTexture& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
+{
+    if (showUIOverrideContext == ShowUIOverrideContext::Field)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 1.0f, 0.0f, 1.0f });
+        ImGui::TextWrapped("These are the viewer's defaults. Delete the .gguser file or click \"Reset\" to reload them.");
+        ImGui::PopStyleColor();
+    }
+    return UIOverrideResult::Continue;
+}
+
 inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, NodePinReference& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
 {
     ImGui::Text(label);
@@ -578,10 +606,12 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 
     // Node drop down
     ImGui::SetNextItemWidth(nodeWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
-    if (ImGui::BeginCombo("##node", value.node.c_str()))
+    if (BeginSearchableCombo("##node", value.node.c_str()))
     {
         for (const std::string& node : nodes)
         {
+            if (!SearchableComboFilter(node.c_str()))
+                continue;
             bool is_selected = value.node == node;
             if (ImGui::Selectable(node.c_str(), is_selected))
             {
@@ -592,17 +622,19 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
 
     ImGui::SameLine();
 
     // pin drop down
     ImGui::SetNextItemWidth(pinWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
-    if (ImGui::BeginCombo("##node", value.pin.c_str()))
+    if (BeginSearchableCombo("##node", value.pin.c_str()))
     {
         for (const std::string& pin : pins)
         {
+            if (!SearchableComboFilter(pin.c_str()))
+                continue;
             bool is_selected = value.pin == pin;
             if (ImGui::Selectable(pin.c_str(), is_selected))
             {
@@ -613,7 +645,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
 
     ImGui::PopID();
@@ -655,10 +687,12 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 
     // Node drop down
     ImGui::SetNextItemWidth(nodeWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
-    if (ImGui::BeginCombo("##node", value.node.c_str()))
+    if (BeginSearchableCombo("##node", value.node.c_str()))
     {
         for (const std::string& node : nodes)
         {
+            if (!SearchableComboFilter(node.c_str()))
+                continue;
             bool is_selected = value.node == node;
             if (ImGui::Selectable(node.c_str(), is_selected))
             {
@@ -669,17 +703,19 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
 
     ImGui::SameLine();
 
     // pin drop down
     ImGui::SetNextItemWidth(pinWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
-    if (ImGui::BeginCombo("##pin", value.pin.c_str()))
+    if (BeginSearchableCombo("##pin", value.pin.c_str()))
     {
         for (const std::string& pin : pins)
         {
+            if (!SearchableComboFilter(pin.c_str()))
+                continue;
             bool is_selected = value.pin == pin;
             if (ImGui::Selectable(pin.c_str(), is_selected))
             {
@@ -690,12 +726,45 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
 
     ImGui::PopID();
     ShowUIToolTip(tooltip);
     return UIOverrideResult::Finished;
+}
+
+inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, int& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
+{
+    switch (path.operator()())
+    {
+        case TypePaths::Get(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_nodes, TypePaths::RenderGraphNode::cVariant, TypePaths::RenderGraphNode::c_resourceBuffer, TypePaths::RenderGraphNode_Resource_Buffer::cStruct, TypePaths::RenderGraphNode_Resource_Buffer::c_importedResourceSettings, TypePaths::GGUserFile_ImportedBuffer::cStruct, TypePaths::GGUserFile_ImportedBuffer::c_structIndex)() :
+        {
+            StructReference ref;
+
+            if (value >= 0 && value < renderGraph.structs.size())
+            {
+                ref.name = renderGraph.structs[value].name;
+                ref.structIndex = value;
+            }
+
+            UIOverrideResult ret = ShowUIOverride(renderGraph, _FLAGS, dirtyFlag, "Struct Type", tooltip, ref, path, showUIOverrideContext);
+            if (dirtyFlag)
+            {
+                for (int structIndex = 0; structIndex < renderGraph.structs.size(); ++structIndex)
+                {
+                    if (renderGraph.structs[structIndex].name == ref.name)
+                    {
+                        value = structIndex;
+                        break;
+                    }
+                }
+            }
+            return ret;
+        }
+    }
+
+    return UIOverrideResult::Continue;
 }
 
 inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, TextureNodeReference& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
@@ -713,58 +782,67 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
             ImGui::SetItemDefaultFocus();
     };
 
-    // Texture nodes drop down
-    if (ImGui::BeginCombo(label, value.name.c_str()))
+    std::vector<std::string> labels;
+
+    for (const RenderGraphNode& nodeBase : renderGraph.nodes)
     {
-        std::vector<std::string> labels;
-
-        for (const RenderGraphNode& nodeBase : renderGraph.nodes)
+        switch (nodeBase._index)
         {
-            switch (nodeBase._index)
+            // Show textures
+            case RenderGraphNode::c_index_resourceTexture:
             {
-                // Show textures
-                case RenderGraphNode::c_index_resourceTexture:
-                {
-                    const RenderGraphNode_Resource_Texture& node = nodeBase.resourceTexture;
-                    labels.push_back(node.name);
-                    break;
-                }
-                // Show resources exported from subgraph nodes.
-                // We should limit to textures if we can.
-                case RenderGraphNode::c_index_actionSubGraph:
-                {
-                    const RenderGraphNode_Action_SubGraph& node = nodeBase.actionSubGraph;
+                const RenderGraphNode_Resource_Texture& node = nodeBase.resourceTexture;
+                labels.push_back(node.name);
+                break;
+            }
+            // Show resources exported from subgraph nodes.
+            // We should limit to textures if we can.
+            case RenderGraphNode::c_index_actionSubGraph:
+            {
+                const RenderGraphNode_Action_SubGraph& node = nodeBase.actionSubGraph;
 
-                    if (node.loopCount > 1)
-                    {
-                        for (int loopIndex = 0; loopIndex < node.loopCount; ++loopIndex)
-                        {
-                            for (const std::string& exportedResource : node.subGraphData.exportedResources)
-                            {
-                                char buffer[1024];
-                                sprintf_s(buffer, "%s_Iteration_%i.%s", node.name.c_str(), loopIndex, exportedResource.c_str());
-                                labels.push_back(buffer);
-                            }
-                        }
-                    }
-                    else
+                if (node.loopCount > 1)
+                {
+                    for (int loopIndex = 0; loopIndex < node.loopCount; ++loopIndex)
                     {
                         for (const std::string& exportedResource : node.subGraphData.exportedResources)
-                            labels.push_back(node.name + "." + exportedResource);
+                        {
+                            char buffer[1024];
+                            sprintf_s(buffer, "%s_Iteration_%i.%s", node.name.c_str(), loopIndex, exportedResource.c_str());
+                            labels.push_back(buffer);
+                        }
                     }
-
-                    break;
                 }
+                else
+                {
+                    for (const std::string& exportedResource : node.subGraphData.exportedResources)
+                        labels.push_back(node.name + "." + exportedResource);
+                }
+
+                break;
             }
         }
+    }
 
-        std::sort(labels.begin(), labels.end());
+    std::sort(labels.begin(), labels.end());
 
+    float itemWidth = 0.0f;
+    for (const std::string& s : labels)
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(s.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+
+    // Texture nodes drop down
+    if (BeginSearchableCombo(label, value.name.c_str()))
+    {
         ProcessLabel(" ");
         for (const std::string& label : labels)
+        {
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
             ProcessLabel(label);
+        }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
     return UIOverrideResult::Finished;
@@ -773,7 +851,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, BufferNodeReference& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
 {
     // Buffer nodes drop down
-    if (ImGui::BeginCombo(label, value.name.c_str()))
+    if (BeginSearchableCombo(label, value.name.c_str()))
     {
         for (int index = 0; index < renderGraph.nodes.size() + 1; ++index)
         {
@@ -782,6 +860,9 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 
             std::string label = (index == 0) ? " " : GetNodeName(renderGraph.nodes[index - 1]).c_str();
 
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
+
             bool is_selected = value.name == label;
             std::string safeLabel = label + "##";
             if (ImGui::Selectable(safeLabel.c_str(), is_selected))
@@ -793,7 +874,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
     return UIOverrideResult::Finished;
@@ -801,15 +882,29 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 
 inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS, bool& dirtyFlag, const char* label, const char* tooltip, TextureOrBufferNodeReference& value, TypePathEntry path, ShowUIOverrideContext showUIOverrideContext)
 {
-    // Texture and buffer nodes drop down
-    if (ImGui::BeginCombo(label, value.name.c_str()))
+    float itemWidth = 0.0f;
+    std::vector<std::string> labels;
+    for (int index = 0; index < renderGraph.nodes.size() + 1; ++index)
     {
-        for (int index = 0; index < renderGraph.nodes.size() + 1; ++index)
-        {
-            if (index > 0 && renderGraph.nodes[index - 1]._index != RenderGraphNode::c_index_resourceTexture && renderGraph.nodes[index - 1]._index != RenderGraphNode::c_index_resourceBuffer)
-                continue;
+        if (index > 0 && renderGraph.nodes[index - 1]._index != RenderGraphNode::c_index_resourceTexture && renderGraph.nodes[index - 1]._index != RenderGraphNode::c_index_resourceBuffer)
+            continue;
 
-            std::string label = (index == 0) ? " " : GetNodeName(renderGraph.nodes[index - 1]).c_str();
+        std::string label = (index == 0) ? " " : GetNodeName(renderGraph.nodes[index - 1]).c_str();
+        labels.push_back(label);
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    }
+    std::sort(labels.begin() + 1, labels.end());
+
+    // Texture and buffer nodes drop down
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+    if (BeginSearchableCombo(label, value.name.c_str()))
+    {
+        for (int index = 0; index < labels.size(); ++index)
+        {
+            std::string& label = labels[index];
+
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
 
             bool is_selected = value.name == label;
             std::string safeLabel = label + "##";
@@ -822,7 +917,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
     return UIOverrideResult::Finished;
@@ -833,15 +928,29 @@ inline UIOverrideResult ShowShaderReferenceUIOverride(RenderGraph& renderGraph, 
 {
     ImGui::PushID(label);
 
-    // Compute shader drop down
-    if (ImGui::BeginCombo(label, value.name.c_str()))
+    float itemWidth = 0.0f;
+    std::vector<std::string> labels;
+    for (int index = 0; index < renderGraph.shaders.size() + 1; ++index)
     {
-        for (int index = 0; index < renderGraph.shaders.size() + 1; ++index)
-        {
-            if (index > 0 && renderGraph.shaders[index - 1].type != TYPE)
-                continue;
+        if (index > 0 && renderGraph.shaders[index - 1].type != TYPE)
+            continue;
 
-            std::string label = (index == 0) ? " " : renderGraph.shaders[index - 1].name.c_str();
+        std::string label = (index == 0) ? " " : renderGraph.shaders[index - 1].name.c_str();
+        labels.push_back(label);
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    }
+    std::sort(labels.begin() + 1, labels.end());
+
+    // Compute shader drop down
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+    if (BeginSearchableCombo(label, value.name.c_str()))
+    {
+        for (int index = 0; index < labels.size(); ++index)
+        {
+            std::string& label = labels[index];
+
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
 
             bool is_selected = value.name == label;
             std::string safeLabel = label + "##";
@@ -854,7 +963,7 @@ inline UIOverrideResult ShowShaderReferenceUIOverride(RenderGraph& renderGraph, 
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
 
@@ -996,7 +1105,7 @@ inline void VariableDropDownList(RenderGraph& renderGraph, bool& dirtyFlag, cons
 
     // Show a drop down
     ImGui::SetNextItemWidth(vars.maxTextWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
-    if (ImGui::BeginCombo(label, value.c_str()))
+    if (BeginSearchableCombo(label, value.c_str()))
     {
         // Show the blank option
         {
@@ -1014,6 +1123,9 @@ inline void VariableDropDownList(RenderGraph& renderGraph, bool& dirtyFlag, cons
         // Show the variables
         for (const std::string& label : vars.names)
         {
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
+
             bool is_selected = value == label;
             std::string safeLabel = label + "##";
             if (ImGui::Selectable(safeLabel.c_str(), is_selected))
@@ -1025,7 +1137,7 @@ inline void VariableDropDownList(RenderGraph& renderGraph, bool& dirtyFlag, cons
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
 }
@@ -1095,11 +1207,19 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
 {
     ImGui::PushID(label);
 
-    if (ImGui::BeginCombo(label, value.name.c_str()))
+    float itemWidth = 0.0f;
+    for (const Struct& s : renderGraph.structs)
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(s.name.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+
+    if (BeginSearchableCombo(label, value.name.c_str()))
     {
         for (int index = 0; index < renderGraph.structs.size() + 1; ++index)
         {
             std::string label = (index == 0) ? " " : renderGraph.structs[index - 1].name.c_str();
+
+            if (!SearchableComboFilter(label.c_str()))
+                continue;
 
             bool is_selected = value.name == label;
             std::string safeLabel = label + "##";
@@ -1112,7 +1232,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
 
@@ -1162,6 +1282,11 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
         }
     }
 
+    float itemWidth = 0.0f;
+    for (const AllowedTypes& s : allowedTypes)
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(s.label).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+
     if (ImGui::BeginCombo(label, allowedTypes[allowedTypeIndex].label))
     {
         for (int index = 0; index < _countof(allowedTypes); ++index)
@@ -1191,28 +1316,46 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
     if (labelNameOuter == "Count")
         labelNameOuter = "<None>";
 
-    if (ImGui::BeginCombo(label, labelNameOuter.c_str()))
-    {
-        for (int i = 0; i <= (int)ShaderResourceType::Count; ++i)
-        {
-            if (i == (int)ShaderResourceType::ConstantBuffer)
-                continue;
+    std::vector<std::string> labels;
+    std::vector<ShaderResourceType> types;
 
-            std::string labelName = EnumToString((ShaderResourceType)i);
-            if (labelName == "Count")
-                labelName = "<None>";
+    float itemWidth = 0.0f;
+    for (int i = 0; i <= (int)ShaderResourceType::Count; ++i)
+    {
+        if (i == (int)ShaderResourceType::ConstantBuffer)
+            continue;
+
+        std::string labelName = EnumToString((ShaderResourceType)i);
+        if (labelName == "Count")
+            labelName = "<None>";
+
+        labels.push_back(labelName);
+        types.push_back((ShaderResourceType)i);
+
+        itemWidth = std::max(itemWidth, ImGui::CalcTextSize(labelName.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    }
+
+    ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
+    if (BeginSearchableCombo(label, labelNameOuter.c_str()))
+    {
+        for (int index = 0; index < labels.size(); ++index)
+        {
+            std::string& labelName = labels[index];
+
+            if (!SearchableComboFilter(labelName.c_str()))
+                continue;
 
             bool is_selected = (std::string(labelName) == EnumToString(value));
             if (ImGui::Selectable(labelName.c_str(), is_selected))
             {
-                value = (ShaderResourceType)i;
+                value = types[index];
                 dirtyFlag = true;
             }
             if (is_selected)
                 ImGui::SetItemDefaultFocus();
         }
 
-        ImGui::EndCombo();
+        EndSearchableCombo();
     }
     ShowUIToolTip(tooltip);
 
@@ -1314,11 +1457,14 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
         case TypePaths::Get(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_variables, TypePaths::Variable::cStruct, TypePaths::Variable::c_Enum)():
         case TypePaths::Get(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_structs, TypePaths::Struct::cStruct, TypePaths::Struct::c_fields, TypePaths::StructField::cStruct, TypePaths::StructField::c_Enum)():
         {
-            if (ImGui::BeginCombo(label, value.c_str()))
+            if (BeginSearchableCombo(label, value.c_str()))
             {
                 for (int enumIndex = 0; enumIndex < renderGraph.enums.size() + 1; ++enumIndex)
                 {
                     std::string label = (enumIndex == 0) ? " " : renderGraph.enums[enumIndex-1].name.c_str();
+
+                    if (!SearchableComboFilter(label.c_str()))
+                        continue;
 
                     bool is_selected = value == label;
                     std::string safeLabel = label + "##";
@@ -1331,7 +1477,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                         ImGui::SetItemDefaultFocus();
                 }
 
-                ImGui::EndCombo();
+                EndSearchableCombo();
             }
             ShowUIToolTip(tooltip);
             return UIOverrideResult::Finished;
@@ -1353,20 +1499,29 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
         case TypePaths::Get(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_nodes, TypePaths::RenderGraphNode::cVariant, TypePaths::RenderGraphNode::c_actionExternal, TypePaths::RenderGraphNode_Action_External::cStruct, TypePaths::RenderGraphNode_ActionBase::cStruct, TypePaths::RenderGraphNode_ActionBase::c_condition, TypePaths::Condition::cStruct, TypePaths::Condition::c_variable1)() :
         case TypePaths::Get(TypePaths::cEmpty, TypePaths::RenderGraph::cStruct, TypePaths::RenderGraph::c_nodes, TypePaths::RenderGraphNode::cVariant, TypePaths::RenderGraphNode::c_actionExternal, TypePaths::RenderGraphNode_Action_External::cStruct, TypePaths::RenderGraphNode_ActionBase::cStruct, TypePaths::RenderGraphNode_ActionBase::c_condition, TypePaths::Condition::cStruct, TypePaths::Condition::c_variable2)() :
         {
-            if (ImGui::BeginCombo(label, value.c_str()))
+            // Sort the list of variables
+            std::vector<std::string> vars;
+            float itemWidth = 0.0f;
+            for (const Variable& var : renderGraph.variables)
             {
-                // Sort the list of variables
-                std::vector<std::string> vars;
-                for (const Variable& var : renderGraph.variables)
-                    vars.push_back(var.name);
-                CaseInsensitiveSort(vars);
+                vars.push_back(var.name);
+                itemWidth = std::max(itemWidth, ImGui::CalcTextSize(var.name.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+            }
+            CaseInsensitiveSort(vars);
+            ImGui::SetNextItemWidth(itemWidth + ImGui::GetTextLineHeightWithSpacing() + 10);
 
-                // add a blank to the beginning
-                vars.insert(vars.begin(), " ");
+            // add a blank to the beginning
+            vars.insert(vars.begin(), " ");
+
+            if (BeginSearchableCombo(label, value.c_str()))
+            {
 
                 // Show a drop down
                 for (const std::string& label : vars)
                 {
+                    if (!SearchableComboFilter(label.c_str()))
+                        continue;
+
                     bool is_selected = value == label;
                     std::string safeLabel = label + "##";
                     if (ImGui::Selectable(safeLabel.c_str(), is_selected))
@@ -1378,7 +1533,7 @@ inline UIOverrideResult ShowUIOverride(RenderGraph& renderGraph, uint64_t _FLAGS
                         ImGui::SetItemDefaultFocus();
                 }
 
-                ImGui::EndCombo();
+                EndSearchableCombo();
             }
             ShowUIToolTip(tooltip);
             return UIOverrideResult::Finished;
@@ -1574,6 +1729,7 @@ struct ShaderTypeCodeGenerator
             "VSOutput %s(VSInput input)\n"
             "{\n"
             "\tVSOutput ret = (VSOutput)0;\n"
+            "\tret.position = mul(float4(input.position, 1.0f), /*$(Variable:ViewProjMtx)*/);\n"
             "\t// TODO: fill this out\n"
             "\treturn ret;\n"
             "}\n",

@@ -252,6 +252,7 @@ struct BackendDX12 : public BackendBase
             case TextureFormat::D32_Float_S8: return "DXGI_FORMAT_D32_FLOAT_S8X24_UINT";
             case TextureFormat::D24_Unorm_S8: return "DXGI_FORMAT_R24_UNORM_X8_TYPELESS";
             case TextureFormat::BC1_Unorm: return "DXGI_FORMAT_BC1_UNORM";
+            case TextureFormat::BC3_Unorm: return "DXGI_FORMAT_BC3_UNORM";
             case TextureFormat::BC4_Unorm: return "DXGI_FORMAT_BC4_UNORM";
             case TextureFormat::BC4_Snorm: return "DXGI_FORMAT_BC4_SNORM";
             case TextureFormat::BC5_Unorm: return "DXGI_FORMAT_BC5_UNORM";
@@ -603,7 +604,7 @@ struct BackendDX12 : public BackendBase
                             "                        g_pd3dCommandList,\n"
                             "                        m_" << renderGraph.name << "->m_input.c_buffer_" << nodeName << "_flags,\n"
                             "                        (void*)initialData, initialDataSize,\n"
-                            "                        L\"" << renderGraph.name << "." << nodeName << "\"\n"
+                            "                        L\"" << renderGraph.name << "." << nodeName << "\",\n"
                             "                        m_" << renderGraph.name << "->m_input.buffer_" << nodeName << "_state\n"
                             "                    );\n"
                             "                    */\n"
@@ -950,6 +951,33 @@ struct BackendDX12 : public BackendBase
 
                         break;
                     }
+					case DataFieldType::Int2:
+					{
+						stringReplacementMap["/*$(IMGUI)*/"] <<
+							"\n        {"
+							"\n            float width = ImGui::GetContentRegionAvail().x / 4.0f;"
+							"\n            ImGui::PushID(\"" << variable.name << "\");"
+							"\n            ImGui::PushItemWidth(width);"
+							"\n            ImGui::InputInt(\"##X\", &" << VariableToString(variable, renderGraph) << "[0], 0);"
+							"\n            ImGui::SameLine();"
+							"\n            ImGui::InputInt(\"##Y\", &" << VariableToString(variable, renderGraph) << "[1], 0);"
+							"\n            ImGui::SameLine();"
+							"\n            ImGui::Text(\"" << variable.name << "\");"
+							"\n            ImGui::PopItemWidth();"
+							"\n            ImGui::PopID();"
+							;
+
+						if (!variable.comment.empty())
+						{
+							stringReplacementMap["/*$(IMGUI)*/"] <<
+								"\n            ShowToolTip(\"" << variable.comment << "\");"
+								;
+						}
+
+						stringReplacementMap["/*$(IMGUI)*/"] <<
+							"\n        }";
+						break;
+					}
                     case DataFieldType::Uint:
                     {
                         stringReplacementMap["/*$(IMGUI)*/"] <<
@@ -1160,7 +1188,7 @@ struct BackendDX12 : public BackendBase
                     }
                     default:
                     {
-                        GigiAssert(false, "Unhandled Variable Type: %i", variable.type);
+                        GigiAssert(false, "Unhandled Variable Type: %s(%i)", EnumToString(variable.type), variable.type);
                         break;
                     }
                 }
@@ -1285,6 +1313,10 @@ struct BackendDX12 : public BackendBase
                     else
                         stringReplacementMap[destinationString] << "~";
                 }
+                else if (setVar.op == SetVariableOperator::Pow)
+                {
+                    stringReplacementMap[destinationString] << "pow(";
+                }
                 else if (setVar.op == SetVariableOperator::PowerOf2GE)
                 {
                     stringReplacementMap[destinationString] << "Pow2GE(";
@@ -1335,6 +1367,7 @@ struct BackendDX12 : public BackendBase
                         case SetVariableOperator::Divide: stringReplacementMap[destinationString] << " / "; break;
                         case SetVariableOperator::Modulo: stringReplacementMap[destinationString] << " % "; break;
 
+                        case SetVariableOperator::Pow:
                         case SetVariableOperator::Minimum:
                         case SetVariableOperator::Maximum: stringReplacementMap[destinationString] << ", "; break;
 
@@ -1361,7 +1394,7 @@ struct BackendDX12 : public BackendBase
                         stringReplacementMap[destinationString] << setVar.BLiteral;
                     }
 
-                    if (setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
+                    if (setVar.op == SetVariableOperator::Pow || setVar.op == SetVariableOperator::Minimum || setVar.op == SetVariableOperator::Maximum)
                     {
                         stringReplacementMap[destinationString] << ")";
                     }
@@ -1595,6 +1628,16 @@ struct BackendDX12 : public BackendBase
                 "\n"
                 "\n        dxrDevice->Release();";
         }
+
+        {
+            std::string old = stringReplacementMap["/*$(ContextInputTextureFormats)*/"].str();
+            if (!old.empty())
+            {
+                stringReplacementMap["/*$(ContextInputTextureFormats)*/"] = std::ostringstream();
+                stringReplacementMap["/*$(ContextInputTextureFormats)*/"] << "\n\n            // Texture formats for textures marked as 'auto'";
+                stringReplacementMap["/*$(ContextInputTextureFormats)*/"] << old;
+            }
+        }
     }
 };
 
@@ -1691,10 +1734,21 @@ void RunBackend_DX12(GigiBuildFlavor buildFlavor, RenderGraph& renderGraph, GGUs
     for (const FileCopy& fileCopy : renderGraph.fileCopies)
     {
         // load the file into memory
-        std::vector<unsigned char> data;
-        if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+        std::vector<char> data;
+        if (fileCopy.binary)
         {
-            GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            if (!LoadFile(renderGraph.baseDirectory + fileCopy.fileName, data))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
+        }
+        else
+        {
+            std::vector<std::string> embeddedFiles;
+            if (!LoadAndPreprocessTextFile(renderGraph.baseDirectory + fileCopy.fileName, data, renderGraph, embeddedFiles))
+            {
+                GigiAssert(false, "Could not read file %s", fileCopy.fileName.c_str());
+            }
         }
 
         // get the folder to copy to

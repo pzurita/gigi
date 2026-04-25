@@ -5,6 +5,7 @@
 
 struct SemanticEnumToString
 {
+    // Vertex data
     void Function_Position() { m_string = "POSITION"; m_semanticIndex = (int)StructFieldSemantic::Position; }
     void Function_Color() { m_string = "COLOR"; m_semanticIndex = (int)StructFieldSemantic::Color; }
     void Function_Normal() { m_string = "NORMAL"; m_semanticIndex = (int)StructFieldSemantic::Normal; }
@@ -13,6 +14,22 @@ struct SemanticEnumToString
     void Function_MaterialID() { m_string = "TEXCOORD"; m_semanticIndex = (int)StructFieldSemantic::UV; }
     void Function_ShapeID() { m_string = "TEXCOORD"; m_semanticIndex = (int)StructFieldSemantic::UV; }
     void Function_Count() { m_string = "TEXCOORD"; m_semanticIndex = (int)StructFieldSemantic::UV; } // If no semantic given, use auto incrementing texture coordinates
+
+    // Light data
+    void Function_Light_PosDir() { Function_Count(); }
+    void Function_Light_ColorIntensity() { Function_Count(); }
+    void Function_Light_Range() { Function_Count(); }
+    void Function_Light_SpotInnerOuterRad() { Function_Count(); }
+
+    // Material data
+    void Function_Material_BaseColor() { Function_Count(); }
+    void Function_Material_Emissive() { Function_Count(); }
+    void Function_Material_Metallic() { Function_Count(); }
+    void Function_Material_Roughness() { Function_Count(); }
+    void Function_Material_AlphaMode() { Function_Count(); }
+    void Function_Material_AlphaCutoff() { Function_Count(); }
+    void Function_Material_DoubleSided() { Function_Count(); }
+
     const char* m_string = "";
     int m_semanticIndex = -1;
 };
@@ -1037,10 +1054,12 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
             int bufferViewSizeVarIndex = -1;
             bool bufferViewInBytes = false;
             int UAVMipIndex = 0;
+            int UAVMipIndexVarIndex = -1;
             if (dep.pinIndex < node.linkProperties.size())
             {
                 const LinkProperties& linkProperties = node.linkProperties[dep.pinIndex];
                 UAVMipIndex = linkProperties.UAVMipIndex;
+                UAVMipIndexVarIndex = linkProperties.UAVMipIndexVariable.variableIndex;
                 bufferViewBegin = linkProperties.bufferViewBegin;
                 bufferViewBeginVarIndex = linkProperties.bufferViewBeginVariable.variableIndex;
                 bufferViewSize = linkProperties.bufferViewSize;
@@ -1134,7 +1153,10 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
                 }
             }
 
-            descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
+            if (UAVMipIndexVarIndex != -1)
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << VariableToString(renderGraph.variables[UAVMipIndexVarIndex], renderGraph) << ", ";
+            else
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
 
             if (bufferViewBeginVarIndex != -1)
                 descriptorsText << "(UINT)" << VariableToString(renderGraph.variables[bufferViewBeginVarIndex], renderGraph);
@@ -1199,10 +1221,12 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
             int bufferViewSizeVarIndex = -1;
             bool bufferViewInBytes = false;
             int UAVMipIndex = 0;
+            int UAVMipIndexVarIndex = -1;
             if (dep.pinIndex < node.linkProperties.size())
             {
                 const LinkProperties& linkProperties = node.linkProperties[dep.pinIndex];
                 UAVMipIndex = linkProperties.UAVMipIndex;
+                UAVMipIndexVarIndex = linkProperties.UAVMipIndexVariable.variableIndex;
                 bufferViewBegin = linkProperties.bufferViewBegin;
                 bufferViewBeginVarIndex = linkProperties.bufferViewBeginVariable.variableIndex;
                 bufferViewSize = linkProperties.bufferViewSize;
@@ -1296,7 +1320,10 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
                 }
             }
 
-            descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
+            if (UAVMipIndexVarIndex != -1)
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << VariableToString(renderGraph.variables[UAVMipIndexVarIndex], renderGraph) << ", ";
+            else
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
 
             if (bufferViewBeginVarIndex != -1)
                 descriptorsText << "(UINT)" << VariableToString(renderGraph.variables[bufferViewBeginVarIndex], renderGraph);
@@ -1364,10 +1391,12 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
             int bufferViewSizeVarIndex = -1;
             bool bufferViewInBytes = false;
             int UAVMipIndex = 0;
+            int UAVMipIndexVarIndex = -1;
             if (dep.pinIndex < node.linkProperties.size())
             {
                 const LinkProperties& linkProperties = node.linkProperties[dep.pinIndex];
                 UAVMipIndex = linkProperties.UAVMipIndex;
+                UAVMipIndexVarIndex = linkProperties.UAVMipIndexVariable.variableIndex;
                 bufferViewBegin = linkProperties.bufferViewBegin;
                 bufferViewBeginVarIndex = linkProperties.bufferViewBeginVariable.variableIndex;
                 bufferViewSize = linkProperties.bufferViewSize;
@@ -1461,7 +1490,10 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
                 }
             }
 
-            descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
+            if (UAVMipIndexVarIndex != -1)
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << VariableToString(renderGraph.variables[UAVMipIndexVarIndex], renderGraph) << ", ";
+            else
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
 
             if (bufferViewBeginVarIndex != -1)
                 descriptorsText << "(UINT)" << VariableToString(renderGraph.variables[bufferViewBeginVarIndex], renderGraph);
@@ -1530,10 +1562,12 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
             int bufferViewSizeVarIndex = -1;
             bool bufferViewInBytes = false;
             int UAVMipIndex = 0;
+            int UAVMipIndexVarIndex = -1;
             if (dep.pinIndex < node.linkProperties.size())
             {
                 const LinkProperties& linkProperties = node.linkProperties[dep.pinIndex];
                 UAVMipIndex = linkProperties.UAVMipIndex;
+                UAVMipIndexVarIndex = linkProperties.UAVMipIndexVariable.variableIndex;
                 bufferViewBegin = linkProperties.bufferViewBegin;
                 bufferViewBeginVarIndex = linkProperties.bufferViewBeginVariable.variableIndex;
                 bufferViewSize = linkProperties.bufferViewSize;
@@ -1627,7 +1661,10 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
                 }
             }
 
-            descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
+            if (UAVMipIndexVarIndex != -1)
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << VariableToString(renderGraph.variables[UAVMipIndexVarIndex], renderGraph) << ", ";
+            else
+                descriptorsText << accessType << resourceTypeString << rawAndStrideAndCount.str() << ", " << UAVMipIndex << ", ";
 
             if (bufferViewBeginVarIndex != -1)
                 descriptorsText << "(UINT)" << VariableToString(renderGraph.variables[bufferViewBeginVarIndex], renderGraph);
@@ -1926,7 +1963,7 @@ static void MakeStringReplacementForNode(std::unordered_map<std::string, std::os
             stringReplacementMap["/*$(Execute)*/"] <<
                 "\n                s_heapAllocationTrackerRTV.GetCPUHandle(context->GetRTV(device, context->" << GetResourceNodePathInContext(GetNodeResourceVisibility(colorTargetNodeBase)) << "texture_" << colorTargetNode.name << ", "
                 "context->" << GetResourceNodePathInContext(GetNodeResourceVisibility(colorTargetNodeBase)) << "texture_" << colorTargetNode.name << "_format, " << TextureDimensionTypeToD3D12_RTV_DIMENSION(colorTargetNode.dimension) <<
-                ", " << ctSettings.arrayIndex << ", " << ctSettings.mipLevel << ", \"" << renderGraph.name << "." << colorTargetNode.name << "\"))"
+                ", " << ctSettings.arrayIndex << ", " << ctSettings.mipLevel << ", \"" << renderGraph.name << "." << colorTargetNode.name << "\")),"
                 ;
         }
         if (first)

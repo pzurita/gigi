@@ -654,6 +654,7 @@ namespace Texture2DArrayRW_PS
             m_output.texture_NodeTexture = nullptr;
         }
 
+        // Loaded from: imageb%i.png
         if(m_internal.texture__loadedTexture_0)
         {
             s_delayedRelease.Add(m_internal.texture__loadedTexture_0);
@@ -824,7 +825,7 @@ namespace Texture2DArrayRW_PS
 
             D3D12_CPU_DESCRIPTOR_HANDLE colorTargetHandles[] =
             {
-                s_heapAllocationTrackerRTV.GetCPUHandle(context->GetRTV(device, context->m_input.texture_Color, context->m_input.texture_Color_format, D3D12_RTV_DIMENSION_TEXTURE2D, 0, 0, "Texture2DArrayRW_PS.Color"))
+                s_heapAllocationTrackerRTV.GetCPUHandle(context->GetRTV(device, context->m_input.texture_Color, context->m_input.texture_Color_format, D3D12_RTV_DIMENSION_TEXTURE2D, 0, 0, "Texture2DArrayRW_PS.Color")),
             };
 
             int colorTargetHandleCount = _countof(colorTargetHandles);
@@ -949,6 +950,7 @@ namespace Texture2DArrayRW_PS
         }
 
         // _loadedTexture_0
+        // Loaded from: imageb%i.png
         {
             if (!m_internal.texture__loadedTexture_0)
             {
@@ -968,7 +970,7 @@ namespace Texture2DArrayRW_PS
                 {
                     textureIndex++;
                     char indexedFileName[1024];
-                    sprintf_s(indexedFileName, "%lsassets/ImageB%i.png", s_techniqueLocation.c_str(), textureIndex);
+                    sprintf_s(indexedFileName, "%lsassets/imageb%i.png", s_techniqueLocation.c_str(), textureIndex);
                     DX12Utils::TextureCache::Texture loadedTextureSlice = DX12Utils::TextureCache::GetAs(indexedFileName, false, desiredType, formatInfo.sRGB, formatInfo.channelCount);
 
                     if(!loadedTextureSlice.Valid())
@@ -995,7 +997,7 @@ namespace Texture2DArrayRW_PS
                 m_internal.texture__loadedTexture_0_size[2] = size[2];
                 m_internal.texture__loadedTexture_0_numMips = desiredNumMips;
                 m_internal.texture__loadedTexture_0_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, DXGI_FORMAT_R8G8B8A8_UNORM, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::Texture2DArray, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
+                m_internal.texture__loadedTexture_0 = DX12Utils::CreateTexture(device, size, desiredNumMips, m_internal.texture__loadedTexture_0_format, m_internal.texture__loadedTexture_0_flags, D3D12_RESOURCE_STATE_COPY_DEST, DX12Utils::ResourceType::Texture2DArray, (c_debugNames ? L"_loadedTexture_0" : nullptr), Context::LogFn);
 
 
                 std::vector<unsigned char> pixels;
