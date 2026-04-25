@@ -167,6 +167,7 @@ static const float c_pi = 3.14159265359f;
 static bool g_colorsShown[4] = { true, true, true, true };
 static float g_histogramMinMax[2] = { 0.0f, 1.0f };
 static float g_imageZoom = 1.0f;
+static bool g_imageFit = true;
 static bool g_imageLinearFilter = true;
 
 enum class SRGBSettings : int
@@ -6518,7 +6519,8 @@ void ShowResourceView()
                             ImGui::InputFloat("Zoom", &g_imageZoom);
 
                             ImGui::SameLine();
-                            if (ImGui::Button("Fit"))
+                            ImGui::Checkbox("Fit", &g_imageFit);
+                            if (g_imageFit)
                             {
                                 float scaleX = g_contentRegionSize.x / (float)res.m_size[0];
                                 float scaleY = g_contentRegionSize.y / (float)res.m_size[1];
